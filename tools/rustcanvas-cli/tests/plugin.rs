@@ -29,7 +29,7 @@ fn rustcanvas_in(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     c.args(args).current_dir(dir).stdin(Stdio::null());
     c.env(
         "CARGO_TARGET_DIR",
-        rustcanvas_root().join("target/e2e-plugins"),
+        rustcanvas_root().join(".cache/e2e-plugins"),
     );
     for (k, v) in envs {
         c.env(k, v);
@@ -189,7 +189,7 @@ fn plugin_add_wires_every_file_then_check_is_green_and_goes_red_when_a_line_is_d
         )
         .env(
             "CARGO_TARGET_DIR",
-            rustcanvas_root().join("target/e2e-plugins"),
+            rustcanvas_root().join(".cache/e2e-plugins"),
         )
         .output()
         .unwrap();
@@ -377,7 +377,7 @@ fn plugin_new_makes_a_plugin_that_passes_its_own_check_and_tests() {
         )
         .env(
             "CARGO_TARGET_DIR",
-            rustcanvas_root().join("target/e2e-plugins"),
+            rustcanvas_root().join(".cache/e2e-plugins"),
         )
         .output()
         .unwrap();

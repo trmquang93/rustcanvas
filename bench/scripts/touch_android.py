@@ -21,6 +21,8 @@ Each call runs `taps` taps in one recording and writes one record (a round); run
 interleaved with ab-touch-android.sh.
 """
 import argparse, json, os, re, statistics, subprocess, sys, time
+
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".cache")  # build output of the repo: .cache/ (see docs/testing-guide.md)
 import numpy as np
 
 W, H = 360, 780            # recording size (half the A20's 720x1560, so full-res px / 2)
@@ -151,7 +153,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("app", nargs="?", choices=["todo", "game2048"]); ap.add_argument("impl", nargs="?", choices=["rustcanvas", "native"])
     ap.add_argument("--run", type=int, default=1); ap.add_argument("--taps", type=int, default=24); ap.add_argument("--hold", type=int, default=100)
-    ap.add_argument("--out", default="bench/results"); ap.add_argument("--keep", default="/tmp/touchlat/clips")
+    ap.add_argument("--out", default="bench/results"); ap.add_argument("--keep", default=os.path.join(CACHE, "bench", "touchlat-clips"))
     ap.add_argument("--analyze"); ap.add_argument("--app-kind", default="todo", choices=["todo", "game2048"], help="with --analyze")
     args = ap.parse_args()
     if args.analyze:

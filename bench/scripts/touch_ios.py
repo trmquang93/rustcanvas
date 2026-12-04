@@ -12,6 +12,8 @@ The tap loop's own timing (XCUITest, usleep) is not part of the number. Run rust
 """
 import argparse, json, os, re, signal, statistics, subprocess, sys
 
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".cache")  # build output of the repo: .cache/ (see docs/testing-guide.md)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("app", choices=["todo"]); ap.add_argument("impl", choices=["rustcanvas", "native"])
@@ -20,7 +22,7 @@ def main():
     a = ap.parse_args()
     sim = "-" in a.udid and len(a.udid) == 36 and a.udid.count("-") == 4
     if a.dd is None:
-        a.dd = "/tmp/rustcanvas-bench-touch-ios/perf-dd" if sim else "/tmp/rustcanvas-bench-touch-ios/perf-dd-device"
+        a.dd = f"{CACHE}/xcode-dd/touch-ios/perf-dd" if sim else f"{CACHE}/xcode-dd/touch-ios/perf-dd-device"
     env = dict(os.environ, TEST_RUNNER_RUSTCANVAS_APP=a.app, TEST_RUNNER_RUSTCANVAS_IMPL=a.impl)
     cmd = ["xcodebuild", "test-without-building", "-project", "bench/ios-perf/PerfHarness.xcodeproj", "-scheme", "PerfHarness",
            "-destination", f"id={a.udid}", "-derivedDataPath", a.dd, "-only-testing:PerfUITests/PerfTests/testW6Touch"]

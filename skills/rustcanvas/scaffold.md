@@ -60,8 +60,8 @@ Pass condition: the counter screen shows "Hello, <App>, from Rust!" and `7` afte
 cd <dest>/<crate> && cargo test                                     # 2 tests pass
 cd <dest>/ios && xcodegen generate                                  # builds Rust + bindings, then the project
 xcodebuild -project <App>.xcodeproj -scheme <App> -configuration Debug -sdk iphonesimulator \
-  -destination 'id=<sim udid>' -derivedDataPath /tmp/dd build
-xcrun simctl install <udid> /tmp/dd/Build/Products/Debug-iphonesimulator/<App>.app
+  -destination 'id=<sim udid>' -derivedDataPath ../.cache/xcode-dd build
+xcrun simctl install <udid> ../.cache/xcode-dd/Build/Products/Debug-iphonesimulator/<App>.app
 xcrun simctl launch <udid> <bundle id> -autoplay 7                  # then screenshot
 cd <dest>/android && ./gradlew :app:assembleDebug                   # JAVA_HOME = JDK 21
 adb install -r app/build/outputs/apk/debug/app-debug.apk
