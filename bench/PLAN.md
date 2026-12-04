@@ -19,7 +19,7 @@ table is in the README under "Performance vs native".
 ## What is compared
 
 - RustCanvas: the `examples/todo` and `examples/game2048` crates in the reference hosts (`hosts/ios`, `hosts/android`),
-  copied into `/tmp/rustcanvas-bench*/` by `scripts/make-rustcanvas-host.sh` (never edited in `hosts/`; the copy gets benchmark-only
+  copied into `.cache/bench/` by `scripts/make-rustcanvas-host.sh` (never edited in `hosts/`; the copy gets benchmark-only
   hooks: a `rows` launch argument, and the touch probe on iOS). Release builds.
 - native: `native-ios/` (SwiftUI) and `native-android/` (Compose), the same screens with the same constants (16 dp padding,
   40/22 dp header, 48 dp field, 40 dp chips, 56 dp rows), built the way a platform developer would (ScrollView + LazyVStack,
@@ -134,7 +134,7 @@ from a script (the camera permission that lists the phone as a capture device is
 
 ```bash
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"     # cargo is not on PATH
-bench/scripts/make-rustcanvas-host.sh todo && bench/scripts/build-rustcanvas-host.sh todo both   # /tmp/rustcanvas-bench/todo
+bench/scripts/make-rustcanvas-host.sh todo && bench/scripts/build-rustcanvas-host.sh todo both   # .cache/bench/todo
 bench/scripts/build-native-android.sh                                              # needs the Gradle wrapper of a made host
 bench/scripts/run-all.sh android | ios <udid>                                      # emulator / simulator / iPhone matrix
 bench/scripts/ab-android.sh todo W2                                                # A20: interleaved rounds

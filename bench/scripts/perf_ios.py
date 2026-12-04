@@ -4,9 +4,11 @@
   perf_ios.py <todo|game2048> <rustcanvas|native> <W1..W5> --udid UDID [--out bench/results] [--sim]
 
 Needs the harness built first (see bench/README.md): `xcodebuild build-for-testing` into
-/tmp/rustcanvas-bench/perf-dd. XCTest runs each measured block 5 times; run n gets value n of every metric.
+<repo>/.cache/xcode-dd/perf-dd. XCTest runs each measured block 5 times; run n gets value n of every metric.
 """
 import argparse, json, os, re, subprocess, sys
+
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".cache")  # build output of the repo: .cache/ (see docs/testing-guide.md)
 
 TESTS = {"W1": "testW1Idle", "W2": "testW2Fling", "W3": "testW3Interact", "W4": "testW4Slide", "W5": "testW5ColdStart"}
 LINE = re.compile(r"Test Case '-\[PerfUITests\.PerfTests (\w+)\]' measured \[([^\]]+)\] average: ([\d.eE+-]+), relative standard deviation: ([\d.]+)%, values: \[([^\]]*)\]")
@@ -15,7 +17,7 @@ def device_app_mb(bid):
     """Size of the release .app built for a real device (looked up in the bench derived-data dirs)."""
     import glob
     name = {"io.github.trmquang93.rustcanvas.bench.todo": "RustCanvasTodo", "io.github.trmquang93.rustcanvas.bench.game2048": "RustCanvasGame", "io.github.trmquang93.rustcanvas.bench.native": "NativeBench"}.get(bid)
-    for p in glob.glob(f"/tmp/rustcanvas-bench/**/Release-iphoneos/{name}.app", recursive=True):
+    for p in glob.glob(f"{CACHE}/**/Release-iphoneos/{name}.app", recursive=True):
         return round(int(subprocess.run(["du", "-sk", p], capture_output=True, text=True).stdout.split()[0]) / 1024, 2)
 
 def main():
@@ -25,7 +27,7 @@ def main():
     ap.add_argument("--dd", default=None, help="derived data of the built harness (default perf-dd, or perf-dd-device for a real device)")
     a = ap.parse_args()
     if a.dd is None:
-        a.dd = "/tmp/rustcanvas-bench/perf-dd" if "-" in a.udid and len(a.udid) == 36 else "/tmp/rustcanvas-bench/perf-dd-device"
+        a.dd = f"{CACHE}/xcode-dd/perf-dd" if "-" in a.udid and len(a.udid) == 36 else f"{CACHE}/xcode-dd/perf-dd-device"
     env = dict(os.environ, TEST_RUNNER_RUSTCANVAS_APP=a.app, TEST_RUNNER_RUSTCANVAS_IMPL=a.impl)
     cmd = ["xcodebuild", "test-without-building", "-project", "bench/ios-perf/PerfHarness.xcodeproj", "-scheme", "PerfHarness",
            "-destination", f"id={a.udid}", "-derivedDataPath", a.dd, f"-only-testing:PerfUITests/PerfTests/{TESTS[a.workload]}"]

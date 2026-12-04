@@ -7,7 +7,7 @@
 sedi() { local f="${!#}" t; t="$(mktemp)" && sed "${@:1:$#-1}" "$f" > "$t" && cat "$t" > "$f"; local rc=$?; rm -f "$t"; return $rc; }
 set -euo pipefail
 SERIAL="${1:?usage: android-gestures-test.sh <adb-serial> [host-root] [evidence-dir]}"
-ROOT="${2:-/tmp/rustcanvas-bench}"
+ROOT="${2:-$(cd "$(dirname "$0")/../.." && pwd)/.cache/bench}"
 OUT="${3:-/tmp/pinch-evidence-android}"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 A="$ROOT/gestures/android"

@@ -468,7 +468,7 @@ agents: no prompts, `--json` prints exactly one JSON object on stdout (tool outp
 ```bash
 rustcanvas new demo [--bundle-id com.acme.demo] [--dest DIR]   # iOS + Android project around the counter app (runs the skill's scaffold.sh)
 cd demo
-rustcanvas build ios [--release]        # Rust core + bindings, xcodegen, xcodebuild -> build/xcode/.../Demo.app (simulator, arm64)
+rustcanvas build ios [--release]        # Rust core + bindings, xcodegen, xcodebuild -> .cache/xcode-dd/.../Demo.app (simulator, arm64)
 rustcanvas build android [--release]    # Rust core + bindings, Gradle -> android/app/build/outputs/apk/.../app-debug.apk
 rustcanvas dev ios --device <udid|name> --then "do Increment; ls"   # rebuild, reinstall, relaunch, then run agent commands
 rustcanvas agent ios "ls" --device <udid>                          # send commands to the running app, print the replies

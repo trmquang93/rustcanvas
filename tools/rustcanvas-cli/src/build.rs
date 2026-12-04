@@ -180,7 +180,7 @@ fn ios(p: &Project, o: &Opts, steps: &mut Steps) -> Result<PathBuf, Fail> {
     }
 
     // 3) Host app.
-    let derived = p.root.join("build/xcode");
+    let derived = p.root.join(".cache/xcode-dd");
     let mut c = cmd("xcodebuild");
     c.args(["-quiet", "-project"])
         .arg(&proj)

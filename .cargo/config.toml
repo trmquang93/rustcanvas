@@ -1,0 +1,5 @@
+# All build output of this repo goes to one folder: .cache/ (gitignored; scripts/clean-cache.sh removes it).
+# The path is relative to the folder that holds .cargo/, so a git worktree gets its own .cache/ and dies with it.
+# A CARGO_TARGET_DIR in the environment still wins over this line; do not set one (see docs/testing-guide.md "Build output").
+[build]
+target-dir = ".cache/target"

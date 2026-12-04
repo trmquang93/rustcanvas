@@ -31,7 +31,7 @@ fn rustcanvas(dir: &Path, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .env(
             "CARGO_TARGET_DIR",
-            rustcanvas_root().join("target/e2e-plugins"),
+            rustcanvas_root().join(".cache/e2e-plugins"),
         )
         .output()
         .unwrap()
@@ -83,7 +83,7 @@ fn cargo_test(dir: &Path) -> Output {
         )
         .env(
             "CARGO_TARGET_DIR",
-            rustcanvas_root().join("target/e2e-plugins"),
+            rustcanvas_root().join(".cache/e2e-plugins"),
         )
         .output()
         .unwrap()
@@ -375,7 +375,7 @@ fn a_widget_plugin_scaffolded_with_widget_is_added_to_an_app_next_to_another_wid
         )
         .env(
             "CARGO_TARGET_DIR",
-            rustcanvas_root().join("target/e2e-plugins"),
+            rustcanvas_root().join(".cache/e2e-plugins"),
         )
         .output()
         .unwrap();

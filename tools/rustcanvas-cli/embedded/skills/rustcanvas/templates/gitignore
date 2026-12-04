@@ -3,6 +3,7 @@
 __CRATE__/target/
 # Everything the build scripts generate
 build/
+.cache/
 ios/*.xcodeproj/
 ios/__APP_NAME__/Generated/
 android/.gradle/
