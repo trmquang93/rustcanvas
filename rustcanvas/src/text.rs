@@ -8,7 +8,7 @@
 //! exactly as before. rustcanvas embeds no font.
 //!
 //! Hosts still paint each line themselves with the system font unless they load the same font file,
-//! so device pixels can differ from the measure; see README "Text".
+//! so device pixels can differ from the measure; see docs/reference.md "Text".
 use shaping::{segments, Cx};
 use std::cell::RefCell;
 use std::collections::HashMap;

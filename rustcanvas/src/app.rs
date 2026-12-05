@@ -160,7 +160,7 @@ pub trait App: Send + Sized + 'static {
     /// real glyph metrics instead of the approximate `GLYPH_WIDTH` per character:
     /// `Some(FontSource::new(include_bytes!("../assets/fonts/Inter-Regular.otf"), None))`.
     /// Headless runs (`reflex`, `cargo test`) also pick up `<crate>/assets/fonts` when this is `None`.
-    /// The host must draw with the same font for pixels to match; see README "Text".
+    /// The host must draw with the same font for pixels to match; see docs/reference.md "Text".
     fn fonts() -> Option<FontSource> {
         None
     }

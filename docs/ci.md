@@ -1,15 +1,15 @@
 # CI
 
-Workflow: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), on push to `main` and on every pull request. Headless only. Superseded runs of the same ref are cancelled; token is read-only, no secrets. (`mirror-kits.yml` is the separate kit-mirror workflow.)
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on push to `main` and on every pull request. Headless only. A newer run of the same ref cancels the older one. The token is read-only; there are no secrets. (`mirror-kits.yml` is a separate workflow.)
 
-| Job | Runner | Runs | Blocking |
+| Job | Runner | Runs | Blocks merge |
 | --- | --- | --- | --- |
-| `rust` | ubuntu, macos | `cargo test --workspace --no-fail-fast` (405 tests at the time of writing) | yes |
+| `rust` | ubuntu, macos | `cargo test --workspace --no-fail-fast` | yes |
 | `fmt-clippy` | ubuntu | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` | yes |
-| `swift-kit` | macos | `swift build`, `swift test` in `hosts/ios/RustCanvasPluginKit` (core files build on macOS) | yes |
-| `android-kit` | ubuntu | `./gradlew assembleDebug` on the Android kit laid out like the mirror (`scripts/kit-overlay/android` settings + wrapper) | yes |
+| `swift-kit` | macos | `swift build`, `swift test` in `hosts/ios/RustCanvasPluginKit` | yes |
+| `android-kit` | ubuntu | `./gradlew assembleDebug` on the Android kit, laid out like its mirror | yes |
 
-## Same commands locally
+## Run the same checks locally
 ```bash
 cargo test --workspace --no-fail-fast
 cargo fmt --check
@@ -20,10 +20,10 @@ kit=$(mktemp -d) && cp -R hosts/android/rustcanvas-plugin-kit/. "$kit" && cp -R 
 The Android build needs JDK 21 and the Android SDK (`ANDROID_HOME`, platform 36).
 
 ## Not covered
-- iOS simulator or device runs, the reference iOS host and the iOS app build (`rustcanvas build ios`).
-- Android emulator or device runs, the reference Android host, the NDK app build (`rustcanvas build android`), Android unit tests (the kit has none yet).
+- iOS simulator or device runs, the reference iOS host, `rustcanvas build ios`.
+- Android emulator or device runs, the reference Android host, `rustcanvas build android` (NDK), Android unit tests (the kit has none).
 - Benchmarks (`bench/`) and device perf harnesses.
 - Kit mirroring (`mirror-kits.yml`, `scripts/test-mirror-kits.sh`).
 - Windows.
 
-See `docs/testing-guide.md` for the device recipes.
+Device recipes: [testing-guide.md](testing-guide.md).

@@ -1,66 +1,195 @@
 # Testing guide
 
-How to run and test RustCanvas apps without getting stuck. Code and tests are the source of truth; fix this page if it disagrees. Items marked "not exercised" were not run when this page was written.
+No simulator, emulator or device available? Report **inconclusive**, not done.
 
-## 1. Set up
-- **Build output: `.cache/` only.** `.cargo/config.toml` sets `target-dir = ".cache/target"`, so `cargo build|test|clippy` write there; Xcode derived data and Gradle builds of the bench hosts live in `.cache/bench/<example>/` and `.cache/xcode-dd/` (`bench/scripts/*`, `rustcanvas build ios` of an app use the same names inside the app's own `.cache/`). `.cache/` is gitignored and relative to the checkout, so a worktree's cache goes with the worktree. Do not point a build at `/tmp` or set `CARGO_TARGET_DIR` (it overrides the config line and brings back stray multi-GB folders); `mktemp` is for throwaway files only. Clean up with `scripts/clean-cache.sh` (this checkout) or `scripts/clean-cache.sh --worktrees` (also every `.claude/worktrees/*/.cache`); it prints sizes first and also removes the old pre-`.cache` `target/`. The next build is a full one.
-- Rust toolchain on `PATH` (on this Mac: `export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"`). Headless work needs nothing else: no simulator, no Xcode.
-- Device runs need a project scaffolded by `skills/rustcanvas/scripts/scaffold.sh --ui canvas` (see `skills/rustcanvas/scaffold.md` for prerequisites). Scaffold plus `cargo test` in the new crate, and the iOS/Android builds through `rustcanvas` (section 7), were run.
+## Build output
+Everything goes to `.cache/` (gitignored; per checkout and worktree).
+- `.cargo/config.toml`: `target-dir = ".cache/target"`.
+- Bench hosts: `.cache/bench/<example>/`, `.cache/xcode-dd/`. `rustcanvas build ios` uses the same names inside the app's `.cache/`.
+- Never use `/tmp` for builds or set `CARGO_TARGET_DIR` (it overrides the config, brings back multi-GB folders). `mktemp` is for throwaway files.
+- Clean: `scripts/clean-cache.sh` (`--worktrees` adds `.claude/worktrees/*/.cache`; `--dry-run` prints sizes; also removes old `target/`).
 
-## 2. Drive an app headless (the default way)
-`cargo run -q -p <app> --bin <app>-reflex -- -c "cmd; cmd"` where `<app>` is `counter`, `todo` or `game2048`.
-- Commands: `reflex --help` (source: `HELP` in `rustcanvas/src/agent.rs`). `;` or newline separates commands; `\;` is a literal `;` in `type`.
-- Options: `--size WxH` (default 393x852), `--insets T,L,B,R` (default 59,0,34,0), `--data-dir DIR`, `-f file`, or stdin.
-- `ls` returns JSON: `screen`, `texts`, `actions` (id, label, rect), `fields`, `scrolls`, `keyboard`, `dark`, `state`. Assert on it, not on pictures.
-- `back` is the system back press (Android back, iOS edge swipe): `ok:false` at the root. `do Back` is the on-screen button, and is also allowed without one when `ls` shows `"back"`.
-- Pick tap points from an action's `rect` in `ls`; `do <id>` is the same action without hit-testing, `tap x y` exercises hit-testing.
-- Text: `focus <field>`, `type <text>`, `key Enter|Backspace`. Scroll: `scroll <area> top|bottom|by dy|<offset>` (area ids are in `scrolls`; `bottom` on a variable-height list repeats until the real end is known).
-- Picture: `screenshot <out.png> [scale]` writes a PNG of the settled frame (scale = pixels per point, default 2; size follows `--size`) and replies `{ok, path, width_px, height_px}`. View it with the Read tool (it shows images) or attach it to a PR. e.g. `cargo run -q -p todo --bin todo-reflex -- -c "do Toggle:1; screenshot /tmp/todo.png"`.
-- Landscape / small check: `--size 852x393 --insets 0,59,21,59` or `--size 320x568 --insets 20,0,0,0`.
+## Set up
+- Rust on `PATH`; on this Mac: `export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"`.
+- Headless needs nothing else. Device runs need a project from `skills/rustcanvas/scripts/scaffold.sh --ui canvas` (`skills/rustcanvas/scaffold.md`).
 
-## 3. Automated tests
-- `cargo test` runs everything; `cargo test -p todo` one app; add a test name to run one.
-- Flow tests use only `describe` / `perform` / pointer events (`examples/*/tests/flows.rs`); copy their `app()`, `ls()`, `ok()` helpers. `rustcanvas/tests/var_list.rs` is the model for a variable-height list (`ui.list_var`): a chat app whose rows are as tall as their text, tested at portrait, small and landscape sizes.
-- Paragraph a11y node and announcements (`rustcanvas/tests/selection.rs`, test-only app `Reader`): assert on `describe()["nodes"]` (one `text` node per paragraph, `lines`), `describe()["announcements"]` and, for the device queue, `register_native` + `take_calls` (at most 3 polite calls wait).
-- Selectable text (`rustcanvas/tests/selectable.rs`, test-only app `Pad`, real font): drive it with `select <id> \"words\"` / `select <id> <start> <end>` / `do Select:<id>` / `deselect`, read `describe()["selection"]` (`rects` are the highlight rects, compare them with the frame's `RoundRect`s of radius 3), tap the bubble by the rects of `Selection:Copy` / `Selection:SelectAll` in `actions`, read the copy with `rt.plugin::<Clipboard>().unwrap().text` (the `host` log redacts it to `<N chars>`). Byte offsets must sit on character boundaries (emoji with a skin tone is one); a widget scrolled out of view is not selectable until scrolled back.
-- Selecting with the finger (`rustcanvas/tests/selection_gestures.rs`, test-only app `Pad` with tappable list rows): pick the point from `rt.frame().selectables` (`caret_point(byte)` of a word's ends), `Down`, `rt.clock.set(t + 500)`, `rt.frame()` (the press is due), `Move` to extend, `Up`. Handles: take `describe()["selection"]["handles"]` (knob rects), `Down` on a knob centre, `Move`, `Up`; the touch point is offset so the caret follows the finger. `describe()` fast-forwards the clock: read it only when no finger is down, then pin the clock again. Device (verified, throwaway host as in "Selection on a device" with the `Pad` of `selection_gestures.rs`): iOS has no `simctl` touch input; launch with `-rustCanvasA11y 1` so the overlay gives sim-eyes elements to aim at, then `long_press` on the paragraph (selects the word at its centre), `drag` with `hold_ms` from a point on the text to another element (long press, hold, move, lift = hold-extend), and `swipe` between raw points for a handle (the handle knobs are not elements; take their points from the screenshot). `record` start/stop returns a contact sheet with the during frames. Android (pixels = dp x density): `adb shell input swipe x y x y 800` is the long press; `input draganddrop` moves too early (the press dies, nothing is selected), so hold-and-drag and handle drags use `input motionevent DOWN x y; sleep 0.9; input motionevent MOVE x y ..; input motionevent UP x y` (screenshot between MOVE and UP for the "during" frame).
-- Caret and selection in a text field (`rustcanvas/tests/field_caret.rs`, test-only app `Notes`, real font; `Plain` is the same screen without `caret_editing`): read `describe()["fields"][i]["caret"]` and `["selection"]` (`"field": true`), find points with `f.view.caret_point(byte)` of the `FieldInfo` from `rt.frame().fields` and call it under `let _font = rt.text_scope();` (outside a frame the text functions otherwise measure with the approximate fallback, not the app's font), tap with `Down`/`Up`, long press by pinning the clock (+500) like the gesture tests, tap the bubble by the rects of `Selection:Cut|Copy|Paste|SelectAll` in `actions`. Paste: `plugin clipboard set {"text":".."}` first, then the bubble's Paste or the `paste` command; the reply is applied at the next `frame()`. `host hold on` keeps the clipboard reply back to test a field that lost focus. Reflex: `select <field> 3 3` puts a caret, `select <field> "words"`, `paste`.
-- Plugins (`rustcanvas/tests/plugin_flows.rs', the `plugin_*` tests; app under test: `examples/plugin_demo/src/app.rs`): a call made in `update` runs the plugin's `fake` at once, but its reply reaches `App::on_host` at the **next `frame()`** (`describe()` does that for you; after a raw `perform`/`pointer` call `rt.frame()` before asserting on the reply). Raw plugin state: `rt.plugin::<Clipboard>().unwrap().text`; logs and `describe()` are redacted. Queue transport: `rt.set_transport(Transport::Queue)`, `rt.take_calls()`, `rt.deliver(vec![PluginEvent::reply(..)])`. Reflex: `host`, `plugin <ns> <op> [json]`, `host hold on|off`, `host reply|fail <token>`, e.g. `cargo run -q -p plugin_demo --bin plugin_demo-reflex -- -c "do Copy; do Paste; host"`.
-- Plugin channel on a device (`bench/scripts/make-rustcanvas-host.sh plugin_demo`, then Debug builds: `xcodegen generate` + `xcodebuild -configuration Debug -sdk iphonesimulator ...`, `./gradlew :app:assembleDebug --offline`; bundle id `io.github.trmquang93.rustcanvas.bench.plugindemo`). The hosts log every take, call and deliver: iOS `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem == "io.github.trmquang93.rustcanvas"'`, Android `adb -s <serial> logcat -s rustcanvas.plugin`; an idle app prints nothing. See the error screen with `xcrun simctl launch --terminate-running-process <udid> <bundle> -rustCanvasOmit clipboard` / `adb shell am start -n <pkg>/.MainActivity --es rustCanvasOmit clipboard`. Canvas apps expose no labels to UI automation unless VoiceOver/TalkBack is on: tap by coordinates from `describe()` rects (iOS points; Android pixels = dp x density). `xcrun simctl pbcopy` did not change the pasteboard of a pool-cloned simulator: type text in the app, Copy, Clear, Paste instead. `xcrun simctl io ... screenshot` cannot write into some project folders (`Operation not permitted`): write to /tmp and copy. `swift test` in `hosts/ios/RustCanvasPluginKit` runs the kit's host tests on macOS.
-- Paragraph and announcements on a device (throwaway host, nothing in git): `bench/scripts/make-rustcanvas-host.sh plugin_demo`, overwrite `.cache/bench/plugin_demo/plugin_demo/src/app.rs` with an app that uses `ui.paragraph` / `ui.live_region` (the `Reader` app of `rustcanvas/tests/selection.rs`, renamed `Notes` / `Action`), `bench/scripts/build-rustcanvas-host.sh plugin_demo both`. Neither the simulator nor the emulator runs a screen reader, so launch with `-rustCanvasA11y 1` (iOS) / `--ez rustCanvasA11y true` (Android) to build the overlay and let the `a11y` plugin speak. iOS tree: `axe describe-ui --udid <udid>` (the paragraph is one `StaticText` with the whole label); announcements: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem == "io.github.trmquang93.rustcanvas" AND category == "a11y"'`. Android: `adb shell uiautomator dump` (one `content-desc` with the whole paragraph) and `adb logcat -s rustcanvas.a11y`. The Android overlay is built at composition, before the first `resize`, so right after launch it is stale: tap anything, then dump.
-- Selection on a device (throwaway host, nothing in git): `bench/scripts/make-rustcanvas-host.sh plugin_demo`, overwrite `.cache/bench/plugin_demo/plugin_demo/src/app.rs` with the `Pad` app of `rustcanvas/tests/selectable.rs` renamed `Notes` / `Action` (drop its `fonts()`; the host bundles the font), `bench/scripts/build-rustcanvas-host.sh plugin_demo both`. Drive it through the inbox (`agent-in.txt` in the app's data dir, see README "On a device"); take pictures with `xcrun simctl io <udid> screenshot` / `adb exec-out screencap -p` (the `screenshot` command is headless only). Android: `run-as` needs the Debug APK (`./gradlew :app:assembleDebug --offline`; the release one is "not debuggable"), and the double quotes of `select <id> "words"` do not survive the `adb shell` layers: use `select <id> <start> <end>`. `do Selection:Copy` puts the text on the real clipboard: iOS `xcrun simctl pbpaste <udid>` (clear it first with `simctl pbcopy <udid> < /dev/null`), Android shows the system clip preview in a screenshot; the host logs show `clipboard.copy` (`log show --predicate 'subsystem == "io.github.trmquang93.rustcanvas"'`, `adb logcat -s rustcanvas.plugin`). A real touch on the bubble: iOS `tap_at` through sim-eyes at the button's centre (points from `describe()`), Android `adb shell input tap` (pixels = dp x density). An emulator that sim-pool cannot boot can be started by hand: `emulator -avd <name> -no-window -no-audio -gpu swiftshader_indirect`.
-- `rustcanvas plugin` (`tools/rustcanvas-cli/tests/plugin.rs`, about 45 s, no Xcode/Gradle/device): scaffolds apps and plugins in a temp dir (generated crates share `target/e2e-plugins`), runs the real binary. Publishing is tested with stub programs through environment hooks: `RUSTCANVAS_PUBLISH_CARGO`, `RUSTCANVAS_PUBLISH_GRADLE` (replace `cargo` / `./gradlew`), `RUSTCANVAS_CRATES_INDEX` (a `file://` folder as the crates index), `RUSTCANVAS_MAVEN_LOCAL`, `RUSTCANVAS_MAVEN_CENTRAL_URL`, `RUSTCANVAS_PUBLISH_FAIL_AT=cargo|maven|tag` (fail one half on purpose, then `--resume`), plus a local bare git repository as the remote. Nothing is ever published; a canary `CARGO_REGISTRY_TOKEN` value must never show in output.
-- A real native view on a device (`examples/native`, crate `native_app`, community plugin `rustcanvas-webview`, own repo): `RUSTCANVAS_WEBVIEW_DIR=<checkout of rustcanvas-webview> bench/scripts/make-rustcanvas-host.sh native` (it swaps the in-example `webview` module for the plugin and runs `rustcanvas plugin add <checkout>` on the copy, so the Swift package, Gradle module, `rustcanvas-plugins.toml` and the `.with(..)` line are the ones an app gets), `bench/scripts/build-rustcanvas-host.sh native both`; bundle `io.github.trmquang93.rustcanvas.bench.nativeapp`. The web view paints a 4 px red frame (`#e00000`), so alignment is measured, not eyeballed: take `describe()["natives"][i]["visible"]` (points, via the inbox) and a screenshot (`xcrun simctl io <udid> screenshot`, `adb exec-out screencap -p`), multiply the rect by the screenshot's pixels per point (iOS: width_px / width_pt; Android: density / 160) and compare it with the bounding box of the red pixels: the edges must agree within 1 px. Pass: aligned after a scroll, a push / pop, rotation and with the keyboard open (the page is built so the keyboard clips the view's bottom edge), and a tap on "Tap me" raises `Taps` (`describe()["state"]["taps"]`). A page message does not reach Rust as a pointer event: `Taps` counts the event, the page does not scroll when dragged from inside the view (documented limit). Android release builds are not `run-as` debuggable: use `./gradlew :app:assembleDebug --offline` to read `agent-out.txt`. `do Web` hides the view (the same page with no native view: the frame-cost baseline; the view is destroyed 500 ms later and created again when shown). Frame cost: `adb shell dumpsys gfxinfo <pkg> reset`, drive the fling, `dumpsys gfxinfo <pkg>` (janky frames, 50th / 90th percentile); compare with the view hidden. The emulator is not an A20-class device: a number from it only shows whether a native view *adds* cost, not what a phone feels. iOS: the slimmed sim-pool clones cannot start WebKit (`com.apple.WebKit.GPU` appex missing, the page stays blank and the canvas keeps the placeholder), so create a full device (`xcrun simctl create <name> <iPhone type> <runtime>`) for web-view evidence and delete it after; `axe tap` is too short for the SwiftUI drag gesture, use `axe touch --down --up --delay 0.1`.
-- A native widget on a device (`examples/native_widget`, the phase-2 evidence app): `bench/scripts/make-rustcanvas-host.sh native_widget` (the app places its view with `ui.native`; there is no `NativeLayer` yet, so on a device the *placeholder* is what the canvas paints and what a screenshot shows, while the widget channel itself runs for real through `RustCanvasPluginHost`). Drive it with the inbox (`agent-in.txt`, see README "On a device") and read the host log: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem == "io.github.trmquang93.rustcanvas"'` / `adb -s <serial> logcat -s rustcanvas.plugin`. A widget call shows as `call maps.native.props token=0` with its `props` json (the `scene()` slot the host places the view at is in `describe()["natives"]`); `do Recenter` adds exactly one more `native.props`, `do Fit` a `native.cmd`, and `do Hide` a `native.destroy` about 500 ms later. The app shows what the view reported (`maps.native.event` in the log, the new center in `describe()["state"]`), which is the round trip this step proves. Screenshots of the placeholder on both OSes are the layout evidence.
-- A plugin on a device (`examples/plugin-battery`): `rustcanvas new demo --bundle-id io.github.trmquang93.rustcanvas.x`, `rustcanvas plugin add <repo>/examples/plugin-battery`, `rustcanvas plugin check`, `rustcanvas build ios` / `android`. Android emulator: change the real value with `adb shell dumpsys battery set level 15` (undo: `dumpsys battery reset`); screenshots with `adb exec-out screencap -p > x.png` (a canvas app has no accessibility tree for sim-eyes), taps with `adb shell input tap x y`. The iOS simulator has no battery: the real half answers "unknown"; inject the fake with `rustcanvas agent ios 'plugin battery set {"percent":15,"charging":false}'`. A plugin's standalone `swift build` / `gradle build` / `cargo publish` need the kit and the `rustcanvas` crate to be published (placeholders until then).
-- Native widgets: place one with `ui.native(id, ns, kind, rect, props, label, touch)` (typed: `ui.widget(&w, rect)`) and read the slot back from `rt.slots()` or `describe()["natives"]` — the layout rect, `visible` (the scroll clips intersected), `live`, `interactive`, `props`, `status` (`"ok"` / `"unknown"`). The placeholder is ordinary draw commands, so a headless PNG shows it at that rect (the real view exists only on a device). The channel is the plugin channel: `native.props` when a view appears or its props change (never otherwise), `native.cmd`, and `native.destroy` 500 ms of Rust clock after it stopped being drawn (drawing it again first cancels it — `rt.clock.set` past the deadline, then `rt.frame()`). A view only exists while it is at least partly visible, and the test app may need to `scroll <area> bottom` before its slot is drawn. Its events are `native.event`, parsed by the plugin (`Widget::event`); `rt.deliver(vec![PluginEvent { ns, name: "native.event".into(), json: .. }])` plays one. `rustcanvas/tests/native.rs` is the model (three sizes, scroll, push/pop, overdraw, dropped hit, `native.error`); `examples/native_widget/tests/flows.rs` drives the same channel through the generated `UiApp` surface the way a host does (`pump` = `take_calls` + `deliver`).
-- Gestures: drive them with `rt.pointer(Phase::Down/Move/Up, x, y)` and pin the clock with `rt.clock.set(ms)` between events; a fling's speed is distance / elapsed ms between the first and last move. Pick the start point from a rect in `describe()`, not from layout maths. Who wins a touch (tap, scroll, swipe) is the arena in `runtime.rs`; its tests are the `arena` block at the end of that file. A `list_var` list only knows its range once rows are built, so assert on positions of rows in view (their rects in `describe()`) across a scroll step, not on `max_offset`, which is marked `"estimated": true`.
-- Long press and drag regions (`rustcanvas/tests/longpress.rs`, test-only app `Lab`): pin the clock, `Down`, `rt.clock.set(t + 500)`, then `rt.frame()` (the host's next frame notices it is due) or the `Up` itself (it polls first). Do not call `describe()` while a finger is down: it fast-forwards the clock 10 s and fires the press. Pick the point from a rect in `describe()["actions"]` / `["gestures"]` (read them first, then pin the clock again). Reflex: `longpress <x> <y>`, `longpress <action id>` (a `"via":"long_press"` action), `hold <x> <y> <dx> <dy>`; the reply has `long_press: true|false`. Device: iOS XCUITest `coordinate.press(forDuration: 0.7)`; Android `adb shell input swipe x y x y 700` (pixels = dp x density).
-- Pinch and multi-touch (`examples/gestures/tests/flows.rs`, app `gestures`): drive fingers with `rt.touch(id, Phase::.., x, y)` (`pointer` is id 0), or the reflex `pinch <cx> <cy> <scale> [deg]` (two touches +-40 pt, three moves; the reply has `began`). Pick the centre from the `zoom` region in `describe()["gestures"]` (the midpoint of both fingers must be inside a `PINCH` region) and assert on `describe()["state"]` (`scale`, `rotation_deg`, `pinches`, `taps`); a scroll in progress is `rt.scroll_offset("page")`. Device: iOS XCUITest `pinch(withScale:velocity:)` (`bench/ios-gestures`, launched with `-rustCanvasA11y 1` so the card readout is an element; `xcodegen generate` there, then `TEST_RUNNER_PINCH_EVIDENCE=<dir> xcodebuild test -project bench/ios-gestures/GestureHarness.xcodeproj -scheme GestureHarness -destination id=<udid>`, host made by `bench/scripts/make-rustcanvas-host.sh gestures` and installed with `simctl install`); Android `bench/scripts/android-gestures-test.sh <adb-serial>` (instrumented UiAutomator `pinchOpen` / `pinchClose`; adb `input` is single-touch and cannot pinch; the first Gradle run needs network for `androidx.test`).
-- Swipe back (`examples/counter/tests/flows.rs` `edge_back_*`, `rustcanvas/tests/edge_back.rs`): `Down` at x = 10 (inside `EDGE_BACK_W`), `Move`s to `10 + p * width`, `Up`; read the dragged screen's x from the draw commands (`‹ Back` label: rest + p * width) and the screen underneath (`Dark mode`). The drag has no clock of its own: only the release (pop or spring back, `Nav`) runs on it, so pin the clock, release, then `skip` and `frame()`; `describe()` settles. Do not set the clock backwards after a `perform` (it fast-forwards 10 s, so going back lands in the middle of the push). Frame-rate check: replay the same release at 33 / 16 / 8 ms steps and compare positions at fixed instants. Device: iOS XCUITest `coordinate(dx: 0.004).press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)` (`bench/ios-gestures/Tests/EdgeBackTests.swift`, host `make-rustcanvas-host.sh counter`, same recipe as the pinch tests, `TEST_RUNNER_EDGE_EVIDENCE=<dir>`); Android `adb shell input motionevent DOWN 5 y; MOVE ..; (screenshot); UP` (pixels = dp x density; in gesture navigation the system takes the left edge as back, so the app only sees the drag with 3-button navigation or an exclusion rect).
-- Pixel checks: `Runtime::screenshot(scale)` returns an image with `width()`, `height()`, `pixel(x, y)` (px = pt x scale); see the `screenshot_*` tests. Renderer unit tests are in `rustcanvas/src/render.rs` (`cargo test -p rustcanvas` includes them).
-- Confirm nothing was skipped: read the `test result` lines (one ignored doctest in `rustcanvas/src/lib.rs` is expected).
+## Drive an app headless
+```bash
+cargo run -q -p todo --bin todo-reflex -- -c "ls; do Toggle:1; ls"
+```
+Apps: `counter`, `todo`, `game2048`, `plugin_demo` (binary `<app>-reflex`).
 
-## 4. Running app on a device
-Not exercised in this session; recipe from `README.md` ("On a device"). A running app reads commands from `<data dir>/agent-in.txt` and answers in `agent-out.txt`; the host polls about every 250 ms, so wait about 1 s before reading.
-- Compare a screenshot with `describe()`: same texts and state. Disagreement is a rendering bug.
-- Run RustCanvas flow tests first; they cover layout and state without a device.
+| Want | Use |
+| --- | --- |
+| commands | `reflex --help` (`HELP` in `rustcanvas/src/agent.rs`); `;` or newline separates; `\;` is literal in `type` |
+| options | `--size WxH` (393x852), `--insets T,L,B,R` (59,0,34,0), `--data-dir DIR`, `--fonts DIR`, `-f file`, or stdin |
+| small / landscape | `--size 320x568 --insets 20,0,0,0`; `--size 852x393 --insets 0,59,21,59` |
+| tap | `do <id>` (no hit-test); `tap x y` (hit-tests; take points from an action's `rect`) |
+| text | `focus <field>`, `type <text>`, `key Enter\|Backspace` |
+| scroll | `scroll <area> top\|bottom\|by dy\|<offset>` (ids in `scrolls`; `bottom` on a variable-height list repeats to the real end) |
+| back | `back` = system back (`ok:false` at root); `do Back` = on-screen button (allowed without one when `ls` shows `"back"`) |
+| picture | `screenshot <out.png> [scale]` (default 2 px/pt) replies `{ok, path, width_px, height_px}`; view with Read |
 
-## 5. Benchmark
-- `cargo run --release -p rustcanvas-bench` prints per-workload frame cost and a pass line; it rewrites `bench/results/headless.json`, so `git checkout` that file unless refreshing results is the task.
-- Device harnesses (`bench/ios-perf`, `bench/native-*`, `bench/scripts`) not exercised.
+`ls` returns JSON: `screen`, `texts`, `actions` (id, label, rect), `fields`, `scrolls`, `keyboard`, `dark`, `state`. Assert on it, not pictures.
 
-## 6. Gotchas
-- `do <id>` for an action that is not on screen is refused with `ok:false` and an `available` list; read it instead of guessing ids.
-- Anything clipped or scrolled out of view is absent from `texts` and `actions`; scroll first.
-- No sleeps are needed: the Rust clock is fast-forwarded by `describe` / `perform`.
-- The PNG is not a device screenshot: shapes, clips and icons match the hosts; text is laid out (wrapped, sized, aligned) by the same shaped metrics as `describe()`, from the project's font (`App::fonts()`, else `<app crate>/assets/fonts/`, or `--fonts DIR` / `RUSTCANVAS_FONTS`; no font there means `screenshot` replies `ok:false` saying so and layout falls back to the approximate half-size-per-character measure). The reference hosts paint with that same font when the app bundle has it (the scaffold copies it in), so only glyph rasterization differs on a device; a host without it uses the system font, whose widths differ slightly. Symbols the font lacks (e.g. emoji) show as a stand-in square. Check `describe()["text_metrics"]`: `"font"` = real metrics, `"approximate"` = no font found, so wrapping is a guess. Compare layout, wrapping and colors, not text pixels. It has no status bar or system chrome (insets are just empty space).
-- Text tests that need a font set it in code (`App::fonts()` or `FontSource::from_dir(rustcanvas/testdata/fonts)`); `cargo test` for an example crate finds its own `assets/fonts` through `CARGO_MANIFEST_DIR`. Pass a width to `Runtime::resize` to re-wrap; wrapped lines show up as separate entries in `texts`.
-- `screenshot` needs RustCanvas's `render` feature: on by default in the examples and the scaffolded crate; an app built with `--no-default-features` (device builds) answers `ok:false` to it.
-- Transitions (`Nav`) cannot be observed through `describe` / `perform` / `screenshot`: they fast-forward first. To test mid-transition state, pin the clock (`rt.clock.set(t)` before the action, then `rt.clock.set(t + 140)`), call `rt.frame()` and compare `hits` with the `cmds` rects, or use `rt.pointer(..)`; see the navigation tests in `examples/counter/tests/flows.rs`. Do not call `describe()` in between: it settles the clock.
-- If a simulator, emulator or device is not available, report "inconclusive", not "done".
-## 7. The `rustcanvas` CLI (scaffold, build, dev)
-- Run it from the repo: `cargo run -q -p rustcanvas-cli --bin rustcanvas -- <args>`, or `cargo build -p rustcanvas-cli` and use `target/debug/rustcanvas`. `rustcanvas <command> --help` lists flags. Add `--json` for one JSON object on stdout; tool output is on stderr; exit 0 ok, 1 failed, 2 usage.
-- End-to-end check (verified: iOS simulator and Android build; Android install/launch/inbox not exercised): `cd $(mktemp -d) && rustcanvas new demo && cd demo && rustcanvas build ios && rustcanvas build android`, then `(cd demo && cargo test)` for the generated flow tests. Scaffold outside the repo: inside it Cargo reports a workspace clash.
-- `rustcanvas dev ios --device <udid|name> --then "ls"` rebuilds, reinstalls, relaunches and returns the `ls` JSON; a Rust edit round trip took about 20 s on a warm simulator. Always pass `--device` when other simulators or devices are in use: without it RustCanvas takes the only booted one, or refuses if there are several.
-- `rustcanvas build android` needs `android/gradlew` (the scaffold creates it when Gradle is installed), JDK 21 (found via `JAVA_HOME` or `java_home -v 21`) and the NDK; missing prerequisites are reported together in one error.
+## Automated tests
+- `cargo test`; `cargo test -p todo`; add a name for one test. Read the `test result` lines (one ignored doctest in `rustcanvas/src/lib.rs` is expected).
+- Flow tests use only `describe` / `perform` / pointer events; copy `app()`, `ls()`, `ok()` from `examples/*/tests/flows.rs`. New widget or behaviour: add one, incl. small and landscape.
+- Pixels: `Runtime::screenshot(scale)` has `width()`, `height()`, `pixel(x, y)` (px = pt x scale); see `screenshot_*` and `rustcanvas/src/render.rs`.
+
+### Recipes
+**Variable-height list** (`rustcanvas/tests/var_list.rs`, three sizes): assert on row rects in `describe()` across a scroll step, not on `max_offset` (`"estimated": true`).
+
+**Paragraph a11y, announcements** (`rustcanvas/tests/selection.rs`, app `Reader`): `describe()["nodes"]` (one `text` node per paragraph, with `lines`), `describe()["announcements"]`; device queue: `register_native` + `take_calls` (max 3 polite calls wait).
+
+**Selectable text** (`rustcanvas/tests/selectable.rs`, app `Pad`, real font):
+- `select <id> "words"`, `select <id> <start> <end>`, `do Select:<id>`, `deselect`.
+- `describe()["selection"]["rects"]` = frame `RoundRect`s of radius 3.
+- Bubble: tap the rects of `Selection:Copy` / `Selection:SelectAll` in `actions`. Copy: `rt.plugin::<Clipboard>().unwrap().text` (the `host` log shows `<N chars>`).
+- Offsets on character boundaries. A widget scrolled out cannot be selected.
+
+**Finger selection** (`rustcanvas/tests/selection_gestures.rs`, app `Pad`):
+- Point: `rt.frame().selectables` `caret_point(byte)`. `Down`, `rt.clock.set(t + 500)`, `rt.frame()`, `Move`, `Up`.
+- Handles: knob rects in `describe()["selection"]["handles"]`; `Down` on a centre, `Move`, `Up`.
+- `describe()` fast-forwards the clock: call it with no finger down, then pin again.
+
+**Field caret** (`rustcanvas/tests/field_caret.rs`, app `Notes`; `Plain` has no `caret_editing`):
+- Read `describe()["fields"][i]["caret"]`, `["selection"]` (`"field": true`).
+- Points: `f.view.caret_point(byte)` from `rt.frame().fields`, under `let _font = rt.text_scope();` (outside it, text measures with the approximate fallback).
+- Long press: pin the clock (+500). Bubble: rects of `Selection:Cut|Copy|Paste|SelectAll`.
+- Paste: `plugin clipboard set {"text":".."}` first, then the bubble or `paste`; applied at the next `frame()`. `host hold on` delays the reply (field lost focus).
+- Reflex: `select <field> 3 3` (caret), `select <field> "words"`, `paste`.
+
+**Plugins** (`rustcanvas/tests/plugin_flows.rs`, `plugin_*`; app `examples/plugin_demo/src/app.rs`):
+- A call in `update` runs the `fake` at once; the reply reaches `App::on_host` at the **next `frame()`**. `describe()` does that; after raw `perform` / `pointer` call `rt.frame()` first.
+- Raw state: `rt.plugin::<Clipboard>().unwrap().text`; logs and `describe()` are redacted.
+- Queue: `rt.set_transport(Transport::Queue)`, `rt.take_calls()`, `rt.deliver(vec![PluginEvent::reply(..)])`.
+- Reflex: `host`, `plugin <ns> <op> [json]`, `host hold on|off`, `host reply|fail <token>`: `cargo run -q -p plugin_demo --bin plugin_demo-reflex -- -c "do Copy; do Paste; host"`.
+
+**`rustcanvas plugin`** (`tools/rustcanvas-cli/tests/plugin.rs`, about 45 s; no Xcode, Gradle, device): scaffolds in a temp dir (crates share `.cache/e2e-plugins`), runs the real binary, publishes nothing, never prints a canary `CARGO_REGISTRY_TOKEN`. Stubs by env var:
+
+| Variable | Replaces |
+| --- | --- |
+| `RUSTCANVAS_PUBLISH_CARGO`, `RUSTCANVAS_PUBLISH_GRADLE` | `cargo`, `./gradlew` |
+| `RUSTCANVAS_CRATES_INDEX` | crates index (`file://` folder) |
+| `RUSTCANVAS_MAVEN_LOCAL`, `RUSTCANVAS_MAVEN_CENTRAL_URL` | Maven targets |
+| `RUSTCANVAS_PUBLISH_FAIL_AT=cargo\|maven\|tag` | fail one half, then `--resume` |
+| `RUSTCANVAS_KIT_TAGS` | kit tags the check sees |
+
+The remote is a local bare git repo.
+
+**Native widgets** (`rustcanvas/tests/native.rs`: three sizes, scroll, push/pop, overdraw, dropped hit, `native.error`; `examples/native_widget/tests/flows.rs`: the `UiApp` surface, `pump` = `take_calls` + `deliver`):
+- `ui.native(id, ns, kind, rect, props, label, touch)` / `ui.widget(&w, rect)`. Slot: `rt.slots()` or `describe()["natives"]` (rect, `visible`, `live`, `interactive`, `props`, `status` `"ok"`/`"unknown"`).
+- Placeholder = draw commands (in a PNG); the real view exists only on a device.
+- `native.props` only on appear or change. `native.destroy` 500 ms after last drawn; redrawing cancels (`rt.clock.set` past it, then `rt.frame()`).
+- A view exists only while partly visible: `scroll <area> bottom` first if needed.
+- Events: `rt.deliver(vec![PluginEvent { ns, name: "native.event".into(), json: .. }])`.
+
+**Gestures:** `rt.pointer(Phase::Down/Move/Up, x, y)`, pin the clock with `rt.clock.set(ms)` between events; fling speed = distance / ms between first and last move. Start points from `describe()` rects. Arena tests are at the end of `runtime.rs`.
+
+**Long press / drag** (`rustcanvas/tests/longpress.rs`, app `Lab`):
+- Pin the clock, `Down`, `rt.clock.set(t + 500)`, then `rt.frame()` or `Up` (polls first).
+- Never `describe()` with a finger down: it fast-forwards 10 s and fires the press. Read `["actions"]` / `["gestures"]` first.
+- Reflex: `longpress <x> <y>`, `longpress <action id>` (`"via":"long_press"`), `hold <x> <y> <dx> <dy>`; reply `long_press: true|false`.
+
+**Pinch** (`examples/gestures/tests/flows.rs`):
+- `rt.touch(id, Phase::.., x, y)` (`pointer` = id 0); reflex `pinch <cx> <cy> <scale> [deg]` (two touches ±40 pt, three moves; reply `began`).
+- The midpoint must be inside a `PINCH` region (`describe()["gestures"]`).
+- Assert `describe()["state"]` (`scale`, `rotation_deg`, `pinches`, `taps`); scroll: `rt.scroll_offset("page")`.
+
+**Swipe back** (`examples/counter/tests/flows.rs` `edge_back_*`, `rustcanvas/tests/edge_back.rs`):
+- `Down` at x = 10 (inside `EDGE_BACK_W`), `Move` to `10 + p * width`, `Up`. Read the dragged screen's x from draw commands (`‹ Back` label: rest + p * width) and the screen under it (`Dark mode`).
+- Only the release has a clock: pin it, release, `skip`, `frame()`; `describe()` settles. Never set the clock backwards after a `perform` (it fast-forwards 10 s).
+- Frame rate: replay the release at 33 / 16 / 8 ms steps; compare positions at fixed instants.
+
+## On a device
+Inbox: `<data dir>/agent-in.txt` in, `agent-out.txt` out (about 250 ms poll; wait 1 s). Commands: root `README.md` "Run on a device".
+- Screenshot must match `describe()`. Run flow tests first.
+- Units: iOS points; Android pixels = dp x density.
+- No labels for UI automation without VoiceOver / TalkBack: tap by `describe()` coordinates or use the a11y overlay.
+- Screenshots: `xcrun simctl io <udid> screenshot <file>` (fails into some project folders, `Operation not permitted`: write to `/tmp`), `adb exec-out screencap -p`.
+- Android `run-as` needs the Debug APK (`./gradlew :app:assembleDebug --offline`).
+- Emulator sim-pool cannot boot: `emulator -avd <name> -no-window -no-audio -gpu swiftshader_indirect`.
+
+**Hosts:** `bench/scripts/make-rustcanvas-host.sh <app>` then `build-rustcanvas-host.sh <app> [ios|android|both]`. App: `todo`, `game2048`, `counter`, `gestures`, `sprites`, `plugin_demo`, `native_widget`, `native`. Output `.cache/bench/<app>/`; bundle `io.github.trmquang93.rustcanvas.bench.<crate, no underscores>`. Debug: `xcodegen generate` + `xcodebuild -configuration Debug -sdk iphonesimulator ...`; `./gradlew :app:assembleDebug --offline`.
+
+**Logs** (every take, call, deliver; idle = silent):
+- iOS: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem == "io.github.trmquang93.rustcanvas"'`
+- Android: `adb -s <serial> logcat -s rustcanvas.plugin`
+- Error screen: `xcrun simctl launch --terminate-running-process <udid> <bundle> -rustCanvasOmit clipboard` / `adb shell am start -n <pkg>/.MainActivity --es rustCanvasOmit clipboard`
+- `simctl pbcopy` does not change a pool-cloned simulator's pasteboard: type, Copy, Clear, Paste in the app.
+
+**A11y overlay** (no screen reader on simulator/emulator): launch `-rustCanvasA11y 1` / `--ez rustCanvasA11y true`.
+- iOS: `axe describe-ui --udid <udid>`; announcements: add `AND category == "a11y"` to the log predicate.
+- Android: `adb shell uiautomator dump`, `adb logcat -s rustcanvas.a11y`. Overlay is stale right after launch (built before the first `resize`): tap, then dump.
+
+**Throwaway app on a host** (not in git): `make-rustcanvas-host.sh plugin_demo`, overwrite `.cache/bench/plugin_demo/plugin_demo/src/app.rs`, `build-rustcanvas-host.sh plugin_demo both`.
+- Paragraphs / announcements: use `Reader` of `selection.rs` renamed `Notes` / `Action`; expect one `StaticText` (iOS) / `content-desc` (Android) per paragraph.
+- Selection: use `Pad` of `selectable.rs` renamed `Notes` / `Action`, drop its `fonts()`; drive by inbox.
+  - Android: quotes in `select <id> "words"` do not survive `adb shell`; use `select <id> <start> <end>`.
+  - `do Selection:Copy` writes the real clipboard: iOS `xcrun simctl pbpaste <udid>` (clear: `simctl pbcopy <udid> < /dev/null`); Android: clip preview in a screenshot. Logs show `clipboard.copy`.
+  - Bubble tap: sim-eyes `tap_at` at its centre / `adb shell input tap`.
+  - Finger (`Pad` of `selection_gestures.rs`), iOS (no `simctl` touch; launch `-rustCanvasA11y 1`): sim-eyes `long_press` on the paragraph (selects the centre word), `drag` with `hold_ms` (hold-extend), `swipe` between raw points for a handle (knobs are not elements); `record` start/stop gives a contact sheet.
+  - Finger, Android: `adb shell input swipe x y x y 800` = long press. `input draganddrop` moves too early (press dies); use `input motionevent DOWN x y; sleep 0.9; input motionevent MOVE x y ..; input motionevent UP x y`.
+
+**Plugin channel:** host `plugin_demo`, Debug builds, watch logs. `swift test` in `hosts/ios/RustCanvasPluginKit` runs host tests on macOS.
+
+**Plugin** (`examples/plugin-battery`):
+```bash
+rustcanvas new demo --bundle-id io.github.trmquang93.rustcanvas.x
+rustcanvas plugin add <repo>/examples/plugin-battery
+rustcanvas plugin check
+rustcanvas build ios        # or android
+```
+- Android: `adb shell dumpsys battery set level 15` (undo `dumpsys battery reset`).
+- iOS simulator has no battery ("unknown"): `rustcanvas agent ios 'plugin battery set {"percent":15,"charging":false}'`.
+- Standalone `swift build` / `gradle build` / `cargo publish` of a plugin need the kit and `rustcanvas` published.
+
+**Native widget** (`examples/native_widget`, host `native_widget`): no native half, so the canvas shows the placeholder; the channel runs through `RustCanvasPluginHost`. Log lines: `call maps.native.props token=0` (+ `props` JSON; slot in `describe()["natives"]`); `do Recenter` = one more `native.props`; `do Fit` = one `native.cmd`; `do Hide` = `native.destroy` about 500 ms later; reply = `maps.native.event` and a new center in `describe()["state"]`.
+
+**Real native view** (`examples/native`, crate `native_app`, plugin `rustcanvas-webview`):
+```bash
+RUSTCANVAS_WEBVIEW_DIR=<checkout of rustcanvas-webview> bench/scripts/make-rustcanvas-host.sh native
+bench/scripts/build-rustcanvas-host.sh native both
+```
+This swaps the in-example `webview` for the plugin and runs `rustcanvas plugin add <checkout>` on the copy.
+- Alignment: the view paints a 4 px red frame (`#e00000`). Compare `describe()["natives"][i]["visible"]` (points, via inbox) x pixels per point (iOS width_px / width_pt; Android density / 160) with the red pixels' bounding box: within 1 px.
+- Pass: aligned after scroll, push / pop, rotation, keyboard open (it clips the view's bottom edge); "Tap me" raises `Taps` (`describe()["state"]["taps"]`).
+- Limits: a page message is not a pointer event; dragging inside the view does not scroll the page.
+- `do Web` hides the view (frame-cost baseline); destroyed 500 ms later.
+- Android frame cost: `adb shell dumpsys gfxinfo <pkg> reset`, fling, `dumpsys gfxinfo <pkg>` (janky frames, p50 / p90), compare with the view hidden. The emulator shows added cost, not phone feel.
+- iOS: slimmed sim-pool clones cannot start WebKit (blank page): use a full device (`xcrun simctl create <name> <iPhone type> <runtime>`), delete after. `axe tap` is too short for the drag: `axe touch --down --up --delay 0.1`.
+
+**Pinch:**
+- iOS: XCUITest `pinch(withScale:velocity:)` in `bench/ios-gestures`, launched `-rustCanvasA11y 1`. `make-rustcanvas-host.sh gestures`, `simctl install`, `xcodegen generate` in `bench/ios-gestures`, then `TEST_RUNNER_PINCH_EVIDENCE=<dir> xcodebuild test -project bench/ios-gestures/GestureHarness.xcodeproj -scheme GestureHarness -destination id=<udid>`.
+- Android: `bench/scripts/android-gestures-test.sh <adb-serial>` (UiAutomator; adb `input` cannot pinch; first Gradle run needs network for `androidx.test`).
+
+**Long press:** iOS `coordinate.press(forDuration: 0.7)`; Android `adb shell input swipe x y x y 700`.
+
+**Swipe back:**
+- iOS: `coordinate(dx: 0.004).press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)` in `bench/ios-gestures/Tests/EdgeBackTests.swift`; host `counter`; as pinch with `TEST_RUNNER_EDGE_EVIDENCE=<dir>`.
+- Android: `adb shell input motionevent DOWN 5 y; MOVE ..; (screenshot); UP`. Gesture navigation owns the left edge: use 3-button navigation or an exclusion rect.
+
+## Benchmark
+`cargo run --release -p rustcanvas-bench` prints frame cost and a pass line and rewrites `bench/results/headless.json`: `git checkout` it unless refreshing results is the task. Device harnesses: `bench/ios-perf`, `bench/native-*`, `bench/scripts`.
+
+## Traps
+- `do <id>` for an off-screen action: `ok:false` + `available` list. Read it.
+- Clipped or scrolled-out content is absent from `texts` and `actions`: scroll first.
+- No sleeps: `describe` / `perform` fast-forward the Rust clock.
+- **The PNG is not a device screenshot.** Text uses the same shaped metrics as `describe()`; only glyph rasterization differs. A host without the font uses the system font (widths differ slightly). Missing symbols (emoji) show as a square. No status bar or system chrome. Compare layout, wrapping, colours, not text pixels.
+- Font lookup: `App::fonts()`, else `<app crate>/assets/fonts/`, or `--fonts DIR` / `RUSTCANVAS_FONTS`. None: `screenshot` replies `ok:false`, layout is approximate (half size per character). Check `describe()["text_metrics"]`: `"font"` or `"approximate"`.
+- Tests needing a font: `App::fonts()` or `FontSource::from_dir(rustcanvas/testdata/fonts)`; example crates find their `assets/fonts` via `CARGO_MANIFEST_DIR`. `Runtime::resize` with a new width re-wraps; wrapped lines are separate `texts` entries.
+- `screenshot` needs feature `render` (default in examples and scaffold); `--no-default-features` builds answer `ok:false`.
+- `Nav` transitions fast-forward in `describe` / `perform` / `screenshot`. Mid-transition: pin the clock (`rt.clock.set(t)` before the action, then `t + 140`), `rt.frame()`, compare `hits` with `cmds` rects, or use `rt.pointer(..)`; never `describe()` in between (it settles). Models: `examples/counter/tests/flows.rs`.
+
+## The `rustcanvas` CLI
+- Run: `cargo run -q -p rustcanvas-cli --bin rustcanvas -- <args>`, or `cargo build -p rustcanvas-cli` then `.cache/target/debug/rustcanvas`. Flags: `rustcanvas <command> --help`.
+- `--json`: one JSON object on stdout (tool output on stderr). Exit 0 ok, 1 failed, 2 usage.
+- End to end (iOS simulator and Android build verified; Android install / launch / inbox not):
+  ```bash
+  cd $(mktemp -d) && rustcanvas new demo && cd demo && rustcanvas build ios && rustcanvas build android && cargo test
+  ```
+  Scaffold outside the repo (inside it Cargo reports a workspace clash).
+- `rustcanvas dev ios --device <udid|name> --then "ls"`: rebuild, reinstall, relaunch, return `ls` JSON (about 20 s warm). Always pass `--device` when several are up; without it the CLI takes the only booted one or refuses.
+- `rustcanvas build android`: needs `android/gradlew` (scaffold creates it if Gradle is installed), JDK 21 (`JAVA_HOME` or `java_home -v 21`), NDK under `$ANDROID_HOME/ndk`. Missing items are reported together.

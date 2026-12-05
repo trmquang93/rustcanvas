@@ -1,17 +1,20 @@
 # docs
 
-Navigation aids. Code and tests are the source of truth; fix the page if it disagrees.
+Code and tests are the source of truth. If a page disagrees, fix the page.
 
-| Page | Use it to |
+| Page | Read it to |
 | --- | --- |
-| [codebase-map.md](codebase-map.md) | find the owner of a module and the test that guards it |
-| [ci.md](ci.md) | see what CI runs (jobs, blocking or not), the same commands locally, and what CI does not cover |
-| [publishing.md](publishing.md) | publish `rustcanvas` and `rustcanvas-cli` to crates.io (order, commands, what cannot be undone) |
-| [testing-guide.md](testing-guide.md) | run, drive and test apps headless and on devices without getting stuck |
+| [reference.md](reference.md) | learn how text, scrolling, navigation, plugins, accessibility and speed work |
+| [testing-guide.md](testing-guide.md) | run, drive and test apps headless and on devices |
+| [plugins.md](plugins.md) | write, add and publish a plugin |
+| [codebase-map.md](codebase-map.md) | find a module and the test that guards it |
+| [ci.md](ci.md) | see what CI runs, and run the same checks locally |
+| [publishing.md](publishing.md) | release `rustcanvas` and `rustcanvas-cli` to crates.io |
 
-Other references: [../CLAUDE.md](../CLAUDE.md) (rules), [../README.md](../README.md) (goal, design, roadmap), [../skills/rustcanvas/SKILL.md](../skills/rustcanvas/SKILL.md) (the agent skill: writing apps, scaffolding).
+Also: [../README.md](../README.md) (goal, quick start, roadmap), [../CLAUDE.md](../CLAUDE.md) (rules), [../skills/rustcanvas/SKILL.md](../skills/rustcanvas/SKILL.md) (build an app).
 
-## Finding things fast
-- All tests: `cargo test`. One app: `cargo test -p todo`. One test: `cargo test -p todo <name>`.
-- Agent commands: `rustcanvas/src/agent.rs` (`HELP`). Widget list: `grep -n "pub fn" rustcanvas/src/ui.rs`.
-- Action ids are strings like `Filter:Active`; find an app's ids in its `action_id`.
+## Quick finds
+- Tests: `cargo test` (all), `cargo test -p todo` (one app), `cargo test -p todo <name>` (one test).
+- Agent commands: `HELP` in `rustcanvas/src/agent.rs`.
+- Widgets: `grep -n "pub fn" rustcanvas/src/ui.rs`.
+- Action ids look like `Filter:Active`; each app lists them in its `action_id`.
