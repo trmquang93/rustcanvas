@@ -1,0 +1,25 @@
+# Manifest of the rustcanvas-bevy plugin (same keys as examples/plugin-battery). NOT published: `publish = false` in Cargo.toml.
+# The example host script (example/make-host.sh) wires the Swift half by hand, not through `rustcanvas plugin add`.
+
+[plugin]
+name = "rustcanvas-bevy"
+ns = "bevy"
+api = 1
+version = "0.0.1"
+requires_rustcanvas_api = 1
+description = "Bevy 3D scene inside a rustcanvas native slot"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/trmquang93/rustcanvas"
+
+[rust]
+constructor = "rustcanvas_bevy::BevyPlugin::default()"
+
+[ios]
+package = "RustCanvasBevy"
+class = "BevyPlugin"
+
+[android]
+group = "io.github.trmquang93.rustcanvas.bevy"
+artifact = "rustcanvas-bevy"
+module = "android"
+class = "io.github.trmquang93.rustcanvas.bevy.BevyPlugin"

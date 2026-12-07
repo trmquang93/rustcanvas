@@ -170,6 +170,33 @@ This swaps the in-example `webview` for the plugin and runs `rustcanvas plugin a
 - iOS: `coordinate(dx: 0.004).press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)` in `bench/ios-gestures/Tests/EdgeBackTests.swift`; host `counter`; as pinch with `TEST_RUNNER_EDGE_EVIDENCE=<dir>`.
 - Android: `adb shell input motionevent DOWN 5 y; MOVE ..; (screenshot); UP`. Gesture navigation owns the left edge: use 3-button navigation or an exclusion rect.
 
+## Bevy (3D in a native slot)
+`rustcanvas-bevy/` has its own workspace (root `cargo test` never builds it). Output: `.cache/target-bevy`. Needs rustc 1.97.1 or newer (Bevy 0.20.1, pinned).
+```bash
+cd rustcanvas-bevy && cargo test      # first build: minutes (about 3 for tests); then seconds
+cargo run -q -p bevy_scene --bin bevy_scene-reflex -- -c "ls; do Step; do Faster; do Step; ls"   # headless; state.bevy.entities moves
+```
+| Layer | Test | Notes |
+| --- | --- | --- |
+| determinism | `rustcanvas-bevy/tests/determinism.rs` | same steps give the same f32 bits; `Time` is exactly the `dt` passed to `BevyWorld::step`; no GPU |
+| flows | `rustcanvas-bevy/example/tests/flows.rs` | three sizes: `describe()["natives"]`, `perform Faster` -> `describe()["plugins"][bevy].state.last_props`, taps in the slot = `Poke`, `Step` moves `state.bevy.entities[0].euler_deg`, `plugin bevy frames {"id":"scene","data":{"n":30}}` advances the mirror |
+| pixels | `rustcanvas-bevy/example/tests/offscreen.rs` | Metal offscreen render at slot size x2, readback, test-side blit into `Runtime::screenshot`; prints `SKIPPED` when there is no GPU adapter; `BEVY_EVIDENCE_DIR=<dir>` writes the PNGs |
+
+- Time is a number: `BevyWorld::step(dt_ns)` / `Offscreen::step(dt_ns)` / the host's display-link delta (clamped to 100 ms). Never `Instant`. `FRAME_NS` = one 60 Hz frame.
+- The headless screenshot draws the slot as a placeholder; the offscreen image is blitted in by the test (no core hook yet).
+- **Trap, no cube and no error:** without winit nobody sends `WindowCreated` / `WindowResized`, the camera gets no size, 0 views are extracted and the slot shows only the clear colour. `surface.rs` sends both; the Swift half logs `cameras=1 sized_cameras=1 extracted_views=1` at frame 60 (`NSLog`, subsystem-less: `log stream --predicate 'eventMessage CONTAINS "rustcanvas-bevy"'`). Feature `diag` logs the same every 240 frames.
+- Bevy derive macros (`#[derive(Component)]`) need `bevy` as a direct dependency of the scene's crate.
+- One Bevy view per app (the C ABI driver is a singleton). The slot is `Touch::Pass`: Bevy never sees a touch; taps are `ui.hit` actions.
+
+**iOS simulator** (Debug; sim-pool lease, then):
+```bash
+rustcanvas-bevy/example/make-host.sh                 # host project in .cache/bevy-host (iOS + Android shell, plugin kit, Swift half)
+cd .cache/bevy-host/ios && xcodegen generate && xcodebuild -project BevyScene.xcodeproj -scheme BevyScene -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -derivedDataPath ../dd build -quiet
+xcrun simctl install <udid> ../dd/Build/Products/Debug-iphonesimulator/BevyScene.app && xcrun simctl launch <udid> io.github.trmquang93.rustcanvas.bevy.example -rustCanvasA11y 1
+```
+First build about 10 min (Bevy for macOS for the bindings, and for the simulator). Pass: cube visible in the slot, two screenshots 2 s apart differ, 3 taps in the slot give `taps in slot: 3`, `Faster` spins faster, `bevy frames reported` counts up. Debug build speed on the simulator means nothing; fps, thermals and shader compile need a physical iPhone.
+**Android:** compile-only, never run on an emulator. Rust: `cargo check --offline --workspace --lib --target aarch64-linux-android` in `rustcanvas-bevy` with `CC_aarch64_linux_android` / `AR_aarch64_linux_android` pointing into the NDK (`$ANDROID_HOME/ndk/<ver>/toolchains/llvm/prebuilt/darwin-x86_64/bin`). Kotlin half (verified): after `make-host.sh`, copy `rustcanvas-bevy/android/src/main/kotlin/**` into `.cache/bevy-host/android/rustcanvas-plugin-kit/src/main/kotlin/` and run `gradle --offline :rustcanvas-plugin-kit:compileDebugKotlin` there (JDK 21; the standalone `rustcanvas-bevy/android` module has no Gradle wrapper yet).
+
 ## Benchmark
 `cargo run --release -p rustcanvas-bench` prints frame cost and a pass line and rewrites `bench/results/headless.json`: `git checkout` it unless refreshing results is the task. Device harnesses: `bench/ios-perf`, `bench/native-*`, `bench/scripts`.
 

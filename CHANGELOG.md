@@ -2,6 +2,11 @@
 
 Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned independently (see [docs/publishing.md](docs/publishing.md)). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/) (below 1.0 a breaking change is a minor bump).
 
+## Unreleased
+
+### Added
+- `rustcanvas-bevy/` (not published, outside the root workspace): a Bevy 3D scene inside a native slot. `BevyView` widget, `BevyWorld` deterministic headless driver, host surface glue, offscreen verifier, Swift and Kotlin halves, cube example. No change to the `rustcanvas` crate.
+
 ## [0.1.2]
 
 ### Added

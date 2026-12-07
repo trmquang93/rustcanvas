@@ -1,0 +1,32 @@
+[package]
+name = "bevy_scene"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "bevy_scene"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "bevy_scene-reflex"
+path = "src/bin/reflex.rs"
+
+[dependencies]
+rustcanvas = { path = "../../rustcanvas" }
+rustcanvas-bevy = { path = ".." }
+# Direct dependency (features come from rustcanvas-bevy): Bevy's derive macros find `bevy_ecs` through the crate's own manifest.
+bevy = { version = "=0.20.1", default-features = false }
+serde_json = "1"
+uniffi = { version = "0.29", features = ["cli"] }
+
+[dev-dependencies]
+# The headless verifier (render + readback) is for tests only.
+rustcanvas-bevy = { path = "..", features = ["offscreen"] }
+rustcanvas = { path = "../../rustcanvas", features = ["render"] }
+tiny-skia = "0.12"
+
+[features]
+# Headless `screenshot` command in the reflex binary. Device builds: `cargo build --no-default-features`.
+default = ["render"]
+render = ["rustcanvas/render"]

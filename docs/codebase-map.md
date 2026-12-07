@@ -28,6 +28,8 @@
 | `examples/plugin_demo` | notes app on the built-in plugins; plugin-channel device app |
 | `examples/native_widget` | `Maps` widget plugin (Rust + fake) and `ui.native` screen |
 | `examples/native` | web view device app (crate `native_app`); `webview` module copies `rustcanvas-webview` |
+| `rustcanvas-bevy/` | Bevy in a native slot; own `[workspace]`, own `Cargo.lock`, target `.cache/target-bevy`: `src/widget.rs` (`BevyView`, `BevyPlugin` + fake), `world.rs` (`Scene`, `BevyWorld`: deterministic headless driver), `render.rs` (shared renderer app), `surface.rs` (host surface, `WindowCreated` / `WindowResized`, `Driver`), `ffi.rs` (`ffi!`: `rcb_*` C ABI, Android JNI), `offscreen.rs` (feature `offscreen`: verifier); `ios/` Swift half, `android/` Kotlin half (compile-only) |
+| `rustcanvas-bevy/example` | crate `bevy_scene`: cube app (`Faster`, `Reset`, `Step`, taps in the slot), `reflex` bin, `make-host.sh` (iOS host under `.cache/bevy-host`) |
 | `examples/plugin-battery` | model plugin: Rust, Swift package, Gradle module |
 | `skills/rustcanvas/` | agent skill: `SKILL.md`, `scaffold.md`, `scripts/` (`add-plugin-kit.sh`, `gen-plugins.py`), `templates/` (`plugin/`: `plugin new` template) |
 | `tools/rustcanvas-cli` | `rustcanvas`: `new`, `build`, `dev`, `agent`, `plugin`; `embedded/` scaffold copy |
@@ -69,4 +71,7 @@ Three sizes = portrait, small, landscape.
 | embedded scaffold = repo | `tools/rustcanvas-cli/tests/embedded.rs` |
 | agent command parsing | `rustcanvas/src/agent.rs` |
 | CLI args, project detection | `tools/rustcanvas-cli/src/*.rs` (build / dev / agent need Xcode or Gradle: [testing-guide.md](testing-guide.md#the-rustcanvas-cli)) |
+| Bevy: determinism (same inputs, same f32 bits; wall clock never leaks in) | `rustcanvas-bevy/tests/determinism.rs` |
+| Bevy slot flows (describe, perform, taps in the slot, mirror, three sizes) | `rustcanvas-bevy/example/tests/flows.rs` |
+| Bevy pixels (offscreen render, blit into `Runtime::screenshot`) | `rustcanvas-bevy/example/tests/offscreen.rs` |
 | each app's flows, sizes, inbox | `examples/<app>/tests/flows.rs` |

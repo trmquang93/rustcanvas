@@ -1,0 +1,4 @@
+# Bevy's build output goes to the repo's one cache folder, apart from the main target (750 MB static libs).
+# The path is relative to the folder that holds .cargo/ (this one), so `../.cache` is <repo>/.cache (a worktree has its own).
+[build]
+target-dir = "../.cache/target-bevy"
