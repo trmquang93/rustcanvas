@@ -1,0 +1,54 @@
+# rustcanvas-bevy: a Bevy 3D scene inside a rustcanvas native slot. Own workspace, own Cargo.lock, own target dir
+# (.cargo/config.toml): the root `cargo test`, CI and the scaffold never build Bevy (a cold build takes minutes).
+[package]
+name = "rustcanvas-bevy"
+version = "0.0.1"
+edition = "2021"
+publish = false
+description = "Bevy inside a rustcanvas native slot: BevyView widget, BevyWorld driver, host surface glue"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[workspace]
+members = ["example"]
+default-members = [".", "example"]
+
+[features]
+# Headless render + pixel readback (`offscreen::Offscreen`): the verifier. Not for devices (7 ms readback per frame).
+offscreen = []
+# Surface diagnostics: camera and extracted-view counts in the log (the "flat colour, no cube" trap).
+diag = []
+
+[dependencies]
+rustcanvas = { path = "../rustcanvas" }
+serde_json = "1"
+raw-window-handle = "0.6"
+# Only what a render-only 3D scene needs: no audio, ui, gltf, gilrs, winit, x11 or wayland, no default font.
+# The zstd backend is mandatory (`bevy_image` fails to compile without one). Pinned: wgpu churn; bump deliberately.
+# MSRV of this Bevy: rustc 1.97.1.
+bevy = { version = "=0.20.1", default-features = false, features = [
+  "std", "async_executor", "bevy_asset", "bevy_log",
+  "bevy_window", "bevy_render", "bevy_core_pipeline", "bevy_pbr",
+  "bevy_camera", "bevy_mesh", "bevy_light", "bevy_shader", "bevy_color", "bevy_image",
+  "tonemapping_luts", "png", "zstd_rust",
+] }
+
+# Android: `bevy_android` pulls `android-activity`, which does not compile without a backend feature; the only Bevy
+# features that pick one also pull winit. Select the backend here instead (no winit, never used at runtime).
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+# JNI types for the `ffi!` functions (compile-only, see ffi.rs).
+jni-sys = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Debug Bevy is unusably slow on a simulator and in tests: optimise dependencies even in dev.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
