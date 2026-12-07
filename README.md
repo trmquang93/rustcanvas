@@ -192,6 +192,7 @@ What is left, ordered by how much each helps "agent builds, human verifies the r
 **Native widgets**
 - `--widget` template for `rustcanvas plugin new`, and `plugin add` of a widget into a fresh app
 - Community plugins (not in this repo): audio, video, pay, map
+- Bevy (`rustcanvas-bevy/`, runs on the iOS simulator): fps, thermals and shader compile on a physical iPhone; an Android emulator run (compile-only today); `App::tick` (the Rust clock steps the world instead of a display-link FFI), `ui.entity` and a `native_snapshot` hook (headless screenshot without a test-side blit); the CI job is non-blocking
 
 ## License
 

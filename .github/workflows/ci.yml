@@ -61,6 +61,37 @@ jobs:
         working-directory: hosts/ios/RustCanvasPluginKit
         run: swift test
 
+  # Bevy lives in its own workspace (rustcanvas-bevy/): a cold build takes minutes, so it is path-filtered and never blocks a merge.
+  bevy:
+    name: bevy (macos)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Did Bevy-related files change?
+        id: changed
+        run: |
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$base" ] || ! git cat-file -e "$base" 2>/dev/null || ! git diff --quiet "$base" HEAD -- rustcanvas-bevy rustcanvas .github/workflows/ci.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install stable Rust
+        if: steps.changed.outputs.run == 'true'
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.run == 'true'
+        with:
+          workspaces: rustcanvas-bevy -> ../.cache/target-bevy
+      - name: cargo test (rustcanvas-bevy)
+        if: steps.changed.outputs.run == 'true'
+        working-directory: rustcanvas-bevy
+        run: cargo test
+
   android-kit:
     name: android-kit
     runs-on: ubuntu-latest
