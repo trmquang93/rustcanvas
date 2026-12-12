@@ -1,0 +1,23 @@
+[package]
+name = "text_input"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "text_input"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "text_input-reflex"
+path = "src/bin/reflex.rs"
+
+[dependencies]
+rustcanvas = { path = "../../rustcanvas" }
+serde_json = { workspace = true }
+uniffi = { workspace = true }
+
+[features]
+# Headless `screenshot` command in the reflex binary. Device builds: `cargo build --no-default-features`.
+default = ["render"]
+render = ["rustcanvas/render"]
