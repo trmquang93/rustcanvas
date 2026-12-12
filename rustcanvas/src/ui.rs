@@ -1624,8 +1624,7 @@ impl<A: Clone + PartialEq> Ui<A> {
         );
     }
 
-    /// `scroll_area_padded` without the scroll indicator line (SwiftUI `ScrollView { }` whose indicator the old
-    /// screen never shows at rest, e.g. the day detail).
+    /// `scroll_area_padded` without the scroll indicator line (SwiftUI `ScrollView(showsIndicators: false)`).
     pub fn scroll_area_padded_bare(
         &mut self,
         id: &str,
