@@ -7,6 +7,7 @@
 - [Text input](#text-input)
 - [Scrolling](#scrolling)
 - [Safe area](#safe-area)
+- [Frosted glass](#frosted-glass)
 - [Accessibility](#accessibility)
 - [Navigation](#navigation)
 - [Performance vs native](#performance-vs-native)
@@ -130,6 +131,13 @@ A touch on a coasting area catches it (no tap). Gesture regions are clipped by a
 - `ui.viewport` whole view; `ui.safe` minus all insets; `ui.insets` raw.
 - `ui.safe_edges(Edges::TOP | Edges::RIGHT)` (`VERTICAL`, `HORIZONTAL`, `ALL`, `NONE`).
 - Edge-to-edge lists: `scroll_area_padded` / `list_padded` with the full-bleed rect plus `pad_top` / `pad_bottom`.
+
+## Frosted glass
+
+- `ui.backdrop(rect, radius, blur, tint, edge, fallback)` emits `DrawCmd::Backdrop`. Draw what goes under it first and the bar's content after it.
+- What was drawn before it inside the rounded rect is blurred (Gaussian, `blur` pt), saturated, clipped to the shape, then `tint` and a 1 pt `edge` rim (alpha 0 = none) are painted over it.
+- Hosts replay the commands before it that reach the rect grown by 3 sigma into an offscreen layer (iOS `GraphicsContext` filter, Android `RenderEffect` on API 31+). Below API 31, or with `blur` 0, they paint `fallback`.
+- Headless (`render`): three box passes, a close Gaussian, without the saturation, so a screenshot is a little greyer than a phone.
 
 ## Accessibility
 

@@ -2,7 +2,7 @@
 
 Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned independently (see [docs/publishing.md](docs/publishing.md)). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/) (below 1.0 a breaking change is a minor bump).
 
-## Unreleased
+## [0.2.0]
 
 ### Added
 - `Kinds::HORIZONTAL`: a drag region (implies `DRAG`) that claims a touch only when its first decisive move is mostly horizontal, so a swipe row inside a vertical list leaves vertical drags to the list. `describe()` lists it as `horizontal`.
@@ -16,9 +16,11 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - `App::return_key(field) -> ReturnKey { Return, Done, Search }`: the Return key the soft keyboard shows for that field (`HostStatus.return_key` / `HostReturnKey` for hosts).
 - `Ui::text_field_styled` with `FieldStyle { size, pad_x, chrome }` (`chrome: false` draws no fill or focus ring, for a field inside the caller's own bar). `text_field` is unchanged.
 - `Ui::text_area` with `AreaStyle`: a multi-line field that wraps and shows up to `max_lines`, with focus, caret, selection and the edit bubble as in `text_field`. It draws no box.
+- Frosted glass: `Ui::backdrop(rect, radius, blur, tint, edge, fallback)` and `DrawCmd::Backdrop`. What was drawn before it inside the rounded rect is blurred (Gaussian, `blur` pt), then `tint` and a 1 pt `edge` rim are painted; a host without blur paints `fallback`. The headless renderer blurs with three box passes; `shift_since`, `transform_since` and clip culling handle it like a rect.
 - `rustcanvas-bevy/` (not published, outside the root workspace): a Bevy 3D scene inside a native slot. `BevyView` widget, `BevyWorld` deterministic headless driver, host surface glue, offscreen verifier, Swift and Kotlin halves, cube example. No change to the `rustcanvas` crate.
 
 ### Changed
+- The UniFFI `DrawCmd` has the `Backdrop` variant: use the hosts from this release (a host built from 0.1.2 fails to compile against the new enum). The iOS host blurs with a SwiftUI `GraphicsContext` blur filter, the Android host with `RenderEffect` (API 31+; below that it paints `fallback`).
 - Hosts: `hosts/ios/ContentView.swift` and `hosts/android/MainActivity.kt` report the keyboard with `set_keyboard_height`, pass `resize` the insets without it, and show the field's Return key. The UniFFI `HostStatus` has a `return_key` field.
 - Flings decelerate like UIScrollView's normal rate: `FLING_K` is 0.002002 (`-ln(0.998)` per ms), was 0.003. A fling coasts about 1.5 times as far as before, on every platform.
 
@@ -52,6 +54,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 
 First release: the framework (`App`, `Ui`, runtime, flex layout, scroll areas and virtualized lists, gesture arena with pinch, `Nav` with slide transitions, shaped text layout, accessibility tree, agent API and headless renderer behind the `render` feature, `host!` bindings, plugin API).
 
+[0.2.0]: https://github.com/trmquang93/rustcanvas/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/trmquang93/rustcanvas/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/trmquang93/rustcanvas/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/trmquang93/rustcanvas/releases/tag/v0.1.0

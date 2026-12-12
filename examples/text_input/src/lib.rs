@@ -1,10 +1,18 @@
 //! Text input on a phone: a search field, a field low enough for the soft keyboard to cover it, and a multi-line
-//! note, over a tab bar that stays behind the keyboard. The device example for `set_keyboard_height`,
-//! `App::return_key` and `Ui::text_area`.
+//! note, over a tab bar that stays behind the keyboard. A frosted header and a frosted pill lie over the content.
+//! The device example for `set_keyboard_height`, `App::return_key`, `Ui::text_area` and `Ui::backdrop`.
 use rustcanvas::{App, AreaStyle, Cx, Edit, Env, Input, Rect, ReturnKey, Ui};
 use serde_json::{json, Value};
 
 const PAGE_H: f32 = 640.0;
+/// Coloured bars for the frosted surfaces to blur.
+const STRIPES: [u32; 5] = [
+    0xFFFF_3B30,
+    0xFFFF_9500,
+    0xFF34_C759,
+    0xFF00_7AFF,
+    0xFFAF_52DE,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -44,10 +52,10 @@ impl App for TextDemo {
             ui.keyboard,
             ui.bar_inset()
         );
+        let header = Rect::new(0.0, 0.0, ui.viewport.w, content.y + 40.0);
         ui.scroll_area("page", content, PAGE_H, |ui, c| {
             let row = |y: f32, h: f32| Rect::new(c.x, c.y + y, c.w, h);
-            ui.label("Text input", row(0.0, 36.0), 28.0, true);
-            ui.muted(&status, row(40.0, 20.0), 13.0);
+            ui.muted(&status, row(46.0, 20.0), 13.0);
             ui.text_field(
                 "search",
                 row(72.0, 48.0),
@@ -74,6 +82,12 @@ impl App for TextDemo {
                     placeholder,
                 },
             );
+            for (i, color) in STRIPES.iter().enumerate() {
+                ui.fill(row(280.0 + i as f32 * 36.0, 28.0), 8.0, *color);
+            }
+            let pill = Rect::new(c.x + 40.0, c.y + 300.0, c.w - 80.0, 96.0);
+            ui.backdrop(pill, 24.0, 12.0, 0x66FF_FFFF, 0x99FF_FFFF, 0xF2FF_FFFF);
+            ui.label("Frosted glass", pill.inset(16.0), 20.0, true);
             ui.muted(
                 "This field starts under the keyboard",
                 row(500.0, 20.0),
@@ -82,6 +96,9 @@ impl App for TextDemo {
             ui.text_field("name", row(524.0, 48.0), &self.name, "Name (Done key)");
         });
         ui.scroll_dismisses_keyboard("page");
+        ui.backdrop(header, 0.0, 16.0, 0xB3F2_F2F7, 0, 0xFFF2_F2F7);
+        let title = Rect::new(content.x, content.y, content.w, 36.0);
+        ui.label("Text input", title, 28.0, true);
     }
 
     fn update(&mut self, action: Action, cx: &mut Cx) {

@@ -45,7 +45,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -108,6 +119,10 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     val textPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
     // The native widgets of this frame (the `Native` entries at the end of `scene()`): reused, so a frame allocates nothing for them.
     val natives = remember { ArrayList<RustCanvasSlot>() }
+    // One GPU layer per `DrawCmd.Backdrop` of a frame: the commands under it are replayed into it and blurred by RenderEffect.
+    val graphicsContext = LocalGraphicsContext.current
+    val glass = remember { ArrayList<GraphicsLayer>() }
+    DisposableEffect(Unit) { onDispose { glass.forEach { graphicsContext.releaseGraphicsLayer(it) }; glass.clear() } }
     // The size and insets Rust was last told (not state: only the draw pass reads it).
     val lastLayout = remember { object { var value = FloatArray(0) } }
     // Bumped when Rust says the scene changed, so the canvas repaints.
@@ -244,7 +259,14 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
             app.resize(w, h, Insets(top = top, left = left, bottom = bottom, right = right))
         }
         natives.clear()
-        for (cmd in app.scene()) draw(cmd, d, images, textPaint, fonts, natives)
+        val cmds = app.scene()
+        var backdrops = 0
+        for ((i, cmd) in cmds.withIndex()) {
+            if (cmd is DrawCmd.Backdrop) {
+                if (glass.size <= backdrops) glass.add(graphicsContext.createGraphicsLayer())
+                drawBackdrop(cmd, cmds, i, d, images, textPaint, fonts, glass[backdrops++])
+            } else draw(cmd, d, images, textPaint, fonts, natives)
+        }
         plugins.place(natives, d)  // the views move with this very frame
     }
     // TalkBack: Rust's accessibility nodes as invisible semantic boxes over the canvas (Rust works in dp).
@@ -400,6 +422,7 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
             canvas.clipRect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
         }
         is DrawCmd.PopClip -> drawIntoCanvas { it.restore() }
+        is DrawCmd.Backdrop -> {}  // drawn by `drawBackdrop` (it needs the commands before it)
         is DrawCmd.RoundRect -> drawRoundRect(
             color = Color(cmd.color.toLong() and 0xFFFFFFFFL),
             topLeft = Offset(cmd.x * d, cmd.y * d),
@@ -472,5 +495,52 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
             }
             canvas.nativeCanvas.drawText(cmd.text, anchorX * d, baseline, paint)
         }
+    }
+}
+
+/** The box (px) a command can paint into, generously for rotated sprites; null for clips and native slots. */
+private fun bounds(cmd: DrawCmd, d: Float): Rect? = when (cmd) {
+    is DrawCmd.RoundRect -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
+    is DrawCmd.Text -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
+    is DrawCmd.Image -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
+    is DrawCmd.Sprite -> { val m = maxOf(cmd.w, cmd.h); Rect((cmd.x - m) * d, (cmd.y - m) * d, (cmd.x + cmd.w + m) * d, (cmd.y + cmd.h + m) * d) }
+    is DrawCmd.Line -> { val r = cmd.width / 2; Rect((minOf(cmd.x1, cmd.x2) - r) * d, (minOf(cmd.y1, cmd.y2) - r) * d, (maxOf(cmd.x1, cmd.x2) + r) * d, (maxOf(cmd.y1, cmd.y2) + r) * d) }
+    is DrawCmd.Backdrop -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
+    else -> null
+}
+
+/**
+ * `DrawCmd.Backdrop`: a frosted-glass surface. The commands before it that reach into the (grown) rect are replayed
+ * into a GPU layer with a Gaussian `RenderEffect` (API 31+), the layer is drawn through the rounded rect, then the tint and the rim.
+ * Below API 31 the fallback colour is painted instead. Same look as the iOS host (`ContentView.drawBackdrop`).
+ */
+private fun DrawScope.drawBackdrop(cmd: DrawCmd.Backdrop, cmds: List<DrawCmd>, upTo: Int, d: Float, images: Map<String, ImageBitmap>, paint: android.graphics.Paint, fonts: HostFonts?, layer: GraphicsLayer) {
+    fun argb(v: UInt) = Color(v.toLong() and 0xFFFFFFFFL)
+    val rect = Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
+    val shape = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(cmd.radius * d))) }
+    if (Build.VERSION.SDK_INT < 31 || cmd.blur <= 0f) {
+        drawPath(shape, argb(cmd.fallback))
+    } else {
+        val sigma = cmd.blur * d
+        val area = rect.inflate(sigma * 3)
+        layer.renderEffect = BlurEffect(sigma, sigma, TileMode.Clamp)
+        layer.colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.5f) })
+        val unused = ArrayList<RustCanvasSlot>()
+        layer.record(size = IntSize(size.width.toInt(), size.height.toInt())) {
+            // Clips are replayed (they must stay balanced); only paints that reach the area are redrawn.
+            for (i in 0 until upTo) {
+                val c = cmds[i]
+                if (c is DrawCmd.PushClip || c is DrawCmd.PopClip) { draw(c, d, images, paint, fonts, unused); continue }
+                val b = bounds(c, d) ?: continue
+                if (c is DrawCmd.Backdrop || !b.overlaps(area)) continue
+                draw(c, d, images, paint, fonts, unused)
+            }
+        }
+        clipPath(shape) { drawLayer(layer) }
+        drawPath(shape, argb(cmd.tint))
+    }
+    if (cmd.edge shr 24 != 0u) {
+        val inner = Path().apply { addRoundRect(RoundRect(rect.deflate(0.5f * d), CornerRadius(maxOf(cmd.radius - 0.5f, 0f) * d))) }
+        drawPath(inner, argb(cmd.edge), style = Stroke(width = d))
     }
 }

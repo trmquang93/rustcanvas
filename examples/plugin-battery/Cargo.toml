@@ -12,5 +12,5 @@ keywords = ["rustcanvas", "plugin"]
 include = ["src/**", "tests/**", "rustcanvas-plugin.toml", "README.md", "Package.swift", "ios/**", "android/**", "Cargo.toml"]
 
 [dependencies]
-rustcanvas = { version = "0.1.0", path = "../../rustcanvas" }
+rustcanvas = { version = "0.2.0", path = "../../rustcanvas" }
 serde_json = "1"

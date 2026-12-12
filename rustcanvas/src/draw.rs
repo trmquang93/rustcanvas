@@ -82,6 +82,21 @@ pub enum DrawCmd {
         h: f32,
     },
     PopClip,
+    /// Replaces the pixels inside the rounded rect by a blurred copy of what the commands *before* this one
+    /// painted there, then paints `tint` over it (a frosted-glass surface; whatever is drawn after it stays sharp).
+    /// `blur` is the Gaussian sigma in points. `edge` (alpha 0 = none) is a 1 pt rim drawn just inside the shape, over the
+    /// tint. A host that cannot blur paints `fallback` (an opaque-ish colour) instead of the blur and tint.
+    Backdrop {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        tint: Argb,
+        edge: Argb,
+        fallback: Argb,
+    },
 }
 
 impl DrawCmd {
@@ -90,7 +105,8 @@ impl DrawCmd {
         match self {
             DrawCmd::RoundRect { x, y, w, h, .. }
             | DrawCmd::Text { x, y, w, h, .. }
-            | DrawCmd::Image { x, y, w, h, .. } => Some(Rect::new(*x, *y, *w, *h)),
+            | DrawCmd::Image { x, y, w, h, .. }
+            | DrawCmd::Backdrop { x, y, w, h, .. } => Some(Rect::new(*x, *y, *w, *h)),
             DrawCmd::Sprite {
                 x,
                 y,

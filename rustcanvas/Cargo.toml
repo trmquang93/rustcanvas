@@ -1,6 +1,6 @@
 [package]
 name = "rustcanvas"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 description = "Write the whole app UI once in Rust; each platform host is one thin canvas view."
 license = "MIT OR Apache-2.0"
