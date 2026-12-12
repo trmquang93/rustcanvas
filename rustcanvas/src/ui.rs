@@ -431,6 +431,31 @@ impl<A: Clone + PartialEq> Ui<A> {
         });
     }
 
+    /// A frosted-glass surface. Blurs (Gaussian `blur` pt) what is drawn before this call inside the rounded
+    /// rect, then paints `tint` and a 1 pt `edge` rim (alpha 0 = none) over it; draw the content on top afterwards.
+    /// `fallback` is what a host without blur paints instead.
+    pub fn backdrop(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        blur: f32,
+        tint: Argb,
+        edge: Argb,
+        fallback: Argb,
+    ) {
+        self.cmds.push(DrawCmd::Backdrop {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            radius,
+            blur,
+            tint,
+            edge,
+            fallback,
+        });
+    }
+
     pub fn text(
         &mut self,
         s: impl Into<String>,
@@ -973,6 +998,20 @@ impl<A: Clone + PartialEq> Ui<A> {
                     *y += dy;
                 }
                 DrawCmd::PopClip => {}
+                DrawCmd::Backdrop {
+                    x,
+                    y,
+                    tint,
+                    edge,
+                    fallback,
+                    ..
+                } => {
+                    *x += dx;
+                    *y += dy;
+                    *tint = with_alpha(*tint, alpha);
+                    *edge = with_alpha(*edge, alpha);
+                    *fallback = with_alpha(*fallback, alpha);
+                }
             }
         }
     }
@@ -2014,6 +2053,55 @@ mod tests {
 
     fn plain_ui() -> Ui<u8> {
         Ui::<u8>::new(400.0, 800.0, Insets::default(), Theme::new(false), 0, None)
+    }
+
+    #[test]
+    fn backdrop_is_one_command_that_moves_and_fades_with_its_group() {
+        let mut ui = plain_ui();
+        let m = ui.snapshot();
+        ui.backdrop(
+            Rect::new(10.0, 20.0, 30.0, 40.0),
+            12.0,
+            8.0,
+            0x80FF_FFFF,
+            0x40FF_FFFF,
+            0xF0FF_FFFF,
+        );
+        ui.shift_since(m, 100.0);
+        assert_eq!(
+            ui.cmds[0],
+            DrawCmd::Backdrop {
+                x: 110.0,
+                y: 20.0,
+                w: 30.0,
+                h: 40.0,
+                radius: 12.0,
+                blur: 8.0,
+                tint: 0x80FF_FFFF,
+                edge: 0x40FF_FFFF,
+                fallback: 0xF0FF_FFFF
+            }
+        );
+        assert_eq!(
+            ui.cmds[0].bounds(),
+            Some(Rect::new(110.0, 20.0, 30.0, 40.0))
+        );
+        ui.transform_since(0, 0.0, 5.0, 0.5);
+        assert_eq!(
+            ui.cmds[0],
+            DrawCmd::Backdrop {
+                x: 110.0,
+                y: 25.0,
+                w: 30.0,
+                h: 40.0,
+                radius: 12.0,
+                blur: 8.0,
+                tint: 0x40FF_FFFF,
+                edge: 0x20FF_FFFF,
+                fallback: 0x78FF_FFFF
+            },
+            "moved, alpha of tint and fallback halved"
+        );
     }
 
     #[test]

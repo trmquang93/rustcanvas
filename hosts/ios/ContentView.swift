@@ -204,7 +204,7 @@ struct ContentView: View {
     private func draw(_ cmds: [DrawCmd], in root: GraphicsContext) {
         // Clips nest: each PushClip derives a clipped copy of the context, PopClip drops it.
         var stack = [root]
-        for cmd in cmds {
+        for (i, cmd) in cmds.enumerated() {
             switch cmd {
             case let .pushClip(x, y, w, h):
                 var clipped = stack[stack.count - 1]
@@ -212,11 +212,63 @@ struct ContentView: View {
                 stack.append(clipped)
             case .popClip:
                 if stack.count > 1 { stack.removeLast() }
+            case let .backdrop(x, y, w, h, radius, blur, tint, edge, _):
+                drawBackdrop(CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h)), radius: CGFloat(radius), blur: CGFloat(blur), tint: tint, edge: edge, below: cmds[..<i], in: stack[stack.count - 1])
             default:
                 draw(cmd, in: stack[stack.count - 1])
             }
         }
     }
+
+    /// `DrawCmd.Backdrop`: the commands before it that reach into the (grown) rect are replayed into a layer that
+    /// the GPU blurs (Gaussian, `blur` pt) and saturates, the layer is drawn through the rounded rect, then the tint and the rim.
+    /// The same on every iOS version (no system material).
+    private func drawBackdrop(_ rect: CGRect, radius: CGFloat, blur: CGFloat, tint: UInt32, edge: UInt32, below: ArraySlice<DrawCmd>, in ctx: GraphicsContext) {
+        let shape = Path(roundedRect: rect, cornerRadius: radius)
+        var clipped = ctx
+        clipped.clip(to: shape)
+        let area = rect.insetBy(dx: -blur * 3, dy: -blur * 3)
+        // filters set on the parent apply to the layer as a whole (set inside, each replayed item would be blurred on its own)
+        clipped.addFilter(.saturation(1.5))
+        clipped.addFilter(.blur(radius: blur))
+        clipped.drawLayer { layer in
+            var stack = [layer]
+            for cmd in below {
+                switch cmd {
+                case let .pushClip(x, y, w, h):
+                    var c = stack[stack.count - 1]
+                    c.clip(to: Path(CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h))))
+                    stack.append(c)
+                case .popClip:
+                    if stack.count > 1 { stack.removeLast() }
+                case .native, .backdrop:
+                    break
+                default:
+                    if let b = ContentView.bounds(of: cmd), b.intersects(area) { draw(cmd, in: stack[stack.count - 1]) }
+                }
+            }
+        }
+        ctx.fill(shape, with: .color(Color(argb: tint)))
+        if edge >> 24 != 0 {
+            ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: max(radius - 0.5, 0)), with: .color(Color(argb: edge)), lineWidth: 1)
+        }
+    }
+
+    /// The box a paint command can reach (rotated sprites generously); nil for clips and native slots.
+    private static func bounds(of cmd: DrawCmd) -> CGRect? {
+        func r(_ x: Float, _ y: Float, _ w: Float, _ h: Float) -> CGRect { CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h)) }
+        switch cmd {
+        case let .roundRect(x, y, w, h, _, _), let .text(_, x, y, w, h, _, _, _, _), let .image(_, x, y, w, h, _): return r(x, y, w, h)
+        case let .sprite(_, x, y, w, h, _, _, _, _, _, _, _):
+            let m = max(w, h)
+            return r(x - m, y - m, w + 2 * m, h + 2 * m)
+        case let .line(x1, y1, x2, y2, width, _):
+            let k = width / 2
+            return r(min(x1, x2) - k, min(y1, y2) - k, abs(x2 - x1) + width, abs(y2 - y1) + width)
+        default: return nil
+        }
+    }
+
 
     private func draw(_ cmd: DrawCmd, in ctx: GraphicsContext) {
         switch cmd {
@@ -263,6 +315,8 @@ struct ContentView: View {
             }
         case .pushClip, .popClip:
             break  // handled by the caller
+        case .backdrop:
+            break  // handled by the caller (it needs the commands before it)
         case .native:
             break  // a real view, placed by `place(natives:)`; the placeholder was drawn by the commands before it
         }

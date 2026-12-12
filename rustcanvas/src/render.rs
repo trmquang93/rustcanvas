@@ -194,6 +194,35 @@ fn round_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_s
     p.finish()
 }
 
+/// Three box blurs of radius `r` over RGBA8 pixels (`w` x `h`, row-major), horizontally then vertically, edges clamped.
+fn box_blur3(data: &mut [u8], w: usize, h: usize, r: usize) {
+    let mut tmp = vec![0u8; data.len()];
+    for _ in 0..3 {
+        box_pass(data, &mut tmp, w, h, r, true);
+        box_pass(&tmp, data, w, h, r, false);
+    }
+}
+
+fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (lines, len, step, line_step) = if horizontal {
+        (h, w, 4, w * 4)
+    } else {
+        (w, h, w * 4, 4)
+    };
+    let n = (2 * r + 1) as u32;
+    for line in 0..lines {
+        let base = line * line_step;
+        for c in 0..4 {
+            let at = |i: isize| src[base + i.clamp(0, len as isize - 1) as usize * step + c] as u32;
+            let mut sum: u32 = (0..=2 * r as isize).map(|k| at(k - r as isize)).sum();
+            for i in 0..len {
+                dst[base + i * step + c] = ((sum + n / 2) / n) as u8;
+                sum = sum + at((i + r + 1) as isize) - at(i as isize - r as isize);
+            }
+        }
+    }
+}
+
 impl Canvas {
     /// True when the innermost clip is empty, so nothing inside can be seen.
     fn clipped_out(&self) -> bool {
@@ -237,6 +266,17 @@ impl Canvas {
                 self.clips.pop();
             }
             _ if self.clipped_out() => {}
+            DrawCmd::Backdrop {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                blur,
+                tint,
+                edge,
+                ..
+            } => self.backdrop(*x, *y, *w, *h, *radius, *blur, *tint, *edge),
             DrawCmd::RoundRect {
                 x,
                 y,
@@ -338,6 +378,95 @@ impl Canvas {
                 *c,
                 *align,
             ),
+        }
+    }
+
+    /// `DrawCmd::Backdrop`: a blurred copy of what is already painted, through the rounded rect, then `tint`.
+    /// The blur is three box passes (a close Gaussian) over the rect grown by 3 sigma, edges clamped.
+    #[allow(clippy::too_many_arguments)]
+    fn backdrop(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        tint: Argb,
+        edge: Argb,
+    ) {
+        let s = self.scale;
+        let Some(path) = round_rect_path(x * s, y * s, w * s, h * s, radius * s) else {
+            return;
+        };
+        let mask = self.clips.last().and_then(|m| m.as_ref());
+        let sigma = blur * s;
+        if sigma > 0.1 {
+            let (pw, ph) = (self.pixmap.width() as i32, self.pixmap.height() as i32);
+            let grow = (sigma * 3.0).ceil() as i32;
+            let x0 = ((x * s).floor() as i32 - grow).clamp(0, pw);
+            let y0 = ((y * s).floor() as i32 - grow).clamp(0, ph);
+            let x1 = (((x + w) * s).ceil() as i32 + grow).clamp(0, pw);
+            let y1 = (((y + h) * s).ceil() as i32 + grow).clamp(0, ph);
+            if let (true, Some(rect)) = (
+                x1 > x0 && y1 > y0,
+                IntRect::from_xywh(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32),
+            ) {
+                if let Some(mut region) = self.pixmap.clone_rect(rect) {
+                    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
+                    let r = (((ideal - 1.0) / 2.0).round() as usize).max(1);
+                    let (rw, rh) = (region.width() as usize, region.height() as usize);
+                    box_blur3(region.data_mut(), rw, rh, r);
+                    let paint = Paint {
+                        shader: Pattern::new(
+                            region.as_ref(),
+                            SpreadMode::Pad,
+                            FilterQuality::Nearest,
+                            1.0,
+                            Transform::from_translate(x0 as f32, y0 as f32),
+                        ),
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    self.pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        mask,
+                    );
+                }
+            }
+        }
+        let mut paint = Paint::default();
+        paint.set_color(color(tint));
+        paint.anti_alias = true;
+        self.pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            mask,
+        );
+        if edge >> 24 != 0 {
+            // a 1 pt rim just inside the shape
+            if let Some(ring) = round_rect_path(
+                (x + 0.5) * s,
+                (y + 0.5) * s,
+                (w - 1.0) * s,
+                (h - 1.0) * s,
+                (radius - 0.5).max(0.0) * s,
+            ) {
+                let mut paint = Paint::default();
+                paint.set_color(color(edge));
+                paint.anti_alias = true;
+                let stroke = Stroke {
+                    width: s,
+                    ..Stroke::default()
+                };
+                self.pixmap
+                    .stroke_path(&ring, &paint, &stroke, Transform::identity(), mask);
+            }
         }
     }
 
@@ -678,6 +807,128 @@ mod tests {
         assert_eq!(img.pixel(18, 60), WHITE, "outside");
         assert_eq!(img.pixel(21, 21), WHITE, "the corner is cut by the radius");
         assert_eq!(ink(&img), Some((20, 20, 99, 99)));
+    }
+
+    fn backdrop(x: f32, y: f32, w: f32, h: f32, radius: f32, blur: f32, tint: Argb) -> DrawCmd {
+        DrawCmd::Backdrop {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            blur,
+            tint,
+            edge: 0,
+            fallback: 0xFFFF_FFFF,
+        }
+    }
+
+    #[test]
+    fn backdrop_blurs_what_is_below_inside_its_rect_only() {
+        // black left half, white right half; the seam is at x = 50
+        let below = rect(0.0, 0.0, 50.0, 40.0, 0.0, 0xFF00_0000);
+        let seam_in = |img: &Image| img.pixel(48, 20)[0];
+        let sharp = render1(std::slice::from_ref(&below), &[], 100.0, 40.0, 1.0);
+        assert_eq!(
+            (seam_in(&sharp), sharp.pixel(52, 20)[0]),
+            (0, 255),
+            "no backdrop: a hard edge"
+        );
+        let glass = render1(
+            &[
+                below,
+                backdrop(20.0, 10.0, 60.0, 20.0, 8.0, 4.0, 0x0000_0000),
+            ],
+            &[],
+            100.0,
+            40.0,
+            1.0,
+        );
+        let (l, r) = (glass.pixel(48, 20)[0], glass.pixel(52, 20)[0]);
+        assert!(
+            (20..=235).contains(&l) && (20..=235).contains(&r) && l < r,
+            "seam softened inside: {l} {r}"
+        );
+        assert_eq!(glass.pixel(10, 20)[0], 0, "outside the rect stays sharp");
+        assert_eq!(glass.pixel(48, 5)[0], 0, "above the rect stays sharp");
+        assert_eq!(glass.pixel(48, 34)[0], 0, "below the rect stays sharp");
+        assert_eq!(
+            glass.pixel(21, 11)[0],
+            0,
+            "outside the rounded corner stays sharp"
+        );
+    }
+
+    #[test]
+    fn backdrop_tint_covers_and_drawing_after_it_stays_sharp() {
+        let below = rect(0.0, 0.0, 100.0, 40.0, 0.0, 0xFF00_0000);
+        let glass = render1(
+            &[
+                below,
+                backdrop(10.0, 10.0, 80.0, 20.0, 0.0, 3.0, 0x80FF_FFFF),
+                rect(40.0, 15.0, 4.0, 10.0, 0.0, 0xFFFF_0000),
+            ],
+            &[],
+            100.0,
+            40.0,
+            1.0,
+        );
+        let [r, g, _, _] = glass.pixel(20, 20);
+        assert!(
+            (120..=135).contains(&r) && r == g,
+            "50% white over black is mid grey, got {r}"
+        );
+        assert_eq!(
+            glass.pixel(42, 20),
+            [255, 0, 0, 255],
+            "content after the backdrop is not blurred"
+        );
+    }
+
+    #[test]
+    fn backdrop_edge_is_a_rim_just_inside_the_shape() {
+        let below = rect(0.0, 0.0, 100.0, 40.0, 0.0, 0xFF00_0000);
+        let mut glass = backdrop(10.0, 10.0, 80.0, 20.0, 0.0, 3.0, 0x0000_0000);
+        if let DrawCmd::Backdrop { edge, .. } = &mut glass {
+            *edge = 0xFFFF_FFFF;
+        }
+        let img = render1(&[below, glass], &[], 100.0, 40.0, 1.0);
+        assert_eq!(img.pixel(50, 10)[0], 255, "top rim row is white");
+        assert_eq!(img.pixel(50, 15)[0], 0, "inside stays the blurred black");
+        assert_eq!(img.pixel(50, 9)[0], 0, "nothing outside the shape");
+    }
+
+    #[test]
+    fn backdrop_respects_clips_and_scale() {
+        let below = rect(0.0, 0.0, 50.0, 40.0, 0.0, 0xFF00_0000);
+        let clip = DrawCmd::PushClip {
+            x: 0.0,
+            y: 0.0,
+            w: 50.0,
+            h: 40.0,
+        };
+        let img = render1(
+            &[
+                below,
+                clip,
+                backdrop(20.0, 10.0, 60.0, 20.0, 0.0, 4.0, 0x0000_0000),
+                DrawCmd::PopClip,
+            ],
+            &[],
+            100.0,
+            40.0,
+            2.0,
+        );
+        assert_eq!(
+            img.pixel(110, 40)[0],
+            255,
+            "outside the clip nothing changes"
+        );
+        let near = img.pixel(98, 40)[0];
+        assert!(
+            (10..=245).contains(&near),
+            "inside the clip the seam is soft at 2x: {near}"
+        );
     }
 
     #[test]

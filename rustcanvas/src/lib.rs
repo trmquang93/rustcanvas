@@ -185,6 +185,19 @@ macro_rules! host {
                     h: f32,
                 },
                 PopClip,
+                /// Blur what was painted before this command inside the rounded rect (`blur` = Gaussian sigma,
+                /// points), then paint `tint` and a 1 pt `edge` rim (alpha 0 = none) over it. A host that cannot blur paints `fallback` instead.
+                Backdrop {
+                    x: f32,
+                    y: f32,
+                    w: f32,
+                    h: f32,
+                    radius: f32,
+                    blur: f32,
+                    tint: u32,
+                    edge: u32,
+                    fallback: u32,
+                },
                 /// A native view (`Ui::native`): put the real view at this rect, above everything the commands
                 /// paint (the commands before it already drew the placeholder). Slots come last in `scene()`, in
                 /// z-order. `vx..vh` is the part the user can see (scroll clips intersected; empty = hidden).
@@ -386,6 +399,27 @@ macro_rules! host {
                     },
                     $crate::DrawCmd::PushClip { x, y, w, h } => DrawCmd::PushClip { x, y, w, h },
                     $crate::DrawCmd::PopClip => DrawCmd::PopClip,
+                    $crate::DrawCmd::Backdrop {
+                        x,
+                        y,
+                        w,
+                        h,
+                        radius,
+                        blur,
+                        tint,
+                        edge,
+                        fallback,
+                    } => DrawCmd::Backdrop {
+                        x,
+                        y,
+                        w,
+                        h,
+                        radius,
+                        blur,
+                        tint,
+                        edge,
+                        fallback,
+                    },
                 }
             }
 
