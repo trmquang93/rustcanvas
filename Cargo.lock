@@ -813,6 +813,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "text_input"
+version = "0.1.0"
+dependencies = [
+ "rustcanvas",
+ "serde_json",
+ "uniffi",
+]
+
+[[package]]
 name = "textwrap"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

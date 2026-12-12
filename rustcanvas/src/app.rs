@@ -54,7 +54,8 @@ impl Cx {
     }
 
     /// Puts a line break at the caret of the focused field (a multi-line `TextField` or a
-    /// `TextEditor` does this on Return). It arrives as an `App::on_edit`.
+    /// `TextEditor` does this on Return). It arrives as an `App::on_edit`, so it needs `App::caret_editing`;
+    /// without it nothing happens.
     pub fn insert_newline(&mut self) {
         self.newline = true;
     }
