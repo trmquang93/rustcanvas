@@ -2,7 +2,7 @@
 //! `take_calls`, `deliver`): exactly what `RustCanvasPluginHost` does on a device, plus the headless fake.
 //! The device run of this same app is the phase-2 evidence (see `docs/testing-guide.md`).
 use native_widget::rustcanvas_host::{
-    HostStatus, Insets, NativeDecl, PluginCall, PluginEvent, UiApp,
+    HostReturnKey, HostStatus, Insets, NativeDecl, PluginCall, PluginEvent, UiApp,
 };
 use serde_json::Value;
 
@@ -199,6 +199,7 @@ fn idle_frames_never_call_into_rust_beyond_the_one_status() {
             HostStatus {
                 animating: false,
                 keyboard: false,
+                return_key: HostReturnKey::Return,
                 dark: false,
                 back: false,
                 calls: 0

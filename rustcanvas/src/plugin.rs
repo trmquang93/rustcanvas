@@ -778,6 +778,13 @@ impl<A: App> Runtime<A> {
     pub(crate) fn end_cx(&mut self, cx: Cx) {
         self.busy_until = cx.busy_until;
         self.host.next_token = cx.next_token;
+        // `Cx::focus_field`, then `Cx::dismiss_keyboard`.
+        if let Some(id) = cx.focus {
+            self.focus = Some(id);
+        }
+        if cx.blur {
+            self.focus = None;
+        }
         for call in cx.calls {
             self.route_call(call);
         }

@@ -9,9 +9,17 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - `Ui::snap_scroll(id, range)`: a scroll area whose release would come to rest strictly inside `(0, range)` settles at 0 or at `range`, whichever half the projected rest point is in (UIKit `targetContentOffset`, e.g. a header that collapses fully or not at all).
 - `App::tick(now, cx)`: runs at the start of every frame with the app clock, for work due at a time (SwiftUI `asyncAfter`). Schedule it in an action with `cx.animate(ms)` so hosts keep drawing until it is due. Default does nothing.
 - `Ui::hscroll_area_bare` and `Ui::scroll_area_padded_bare`: the same areas without the scroll indicator line.
+- The soft keyboard apart from the system insets: `Runtime::set_keyboard_height` / `UiApp::set_keyboard_height`. Hosts pass `resize` the insets without the keyboard and report the keyboard here. It grows `Ui::safe` and `insets.bottom` (content and fields stay above it), while `Ui::bar_inset()` stays the home-indicator inset, so a tab bar stays behind the keyboard. `Ui::keyboard` is the height.
+- A focused field that the keyboard covers (or that gets focus with the keyboard up) is scrolled just above it, in the innermost vertical scroll area around it (what a SwiftUI `ScrollView` does).
+- `Ui::scroll_dismisses_keyboard(id)`: dragging that scroll area down onto the keyboard drops focus (`.scrollDismissesKeyboard(.interactively)`).
+- `Cx::dismiss_keyboard`, `Cx::focus_field(id)` and `Cx::insert_newline` for updates and input handlers. `Edit::apply` keeps `\n` and still drops every other control character.
+- `App::return_key(field) -> ReturnKey { Return, Done, Search }`: the Return key the soft keyboard shows for that field (`HostStatus.return_key` / `HostReturnKey` for hosts).
+- `Ui::text_field_styled` with `FieldStyle { size, pad_x, chrome }` (`chrome: false` draws no fill or focus ring, for a field inside the caller's own bar). `text_field` is unchanged.
+- `Ui::text_area` with `AreaStyle`: a multi-line field that wraps and shows up to `max_lines`, with focus, caret, selection and the edit bubble as in `text_field`. It draws no box.
 - `rustcanvas-bevy/` (not published, outside the root workspace): a Bevy 3D scene inside a native slot. `BevyView` widget, `BevyWorld` deterministic headless driver, host surface glue, offscreen verifier, Swift and Kotlin halves, cube example. No change to the `rustcanvas` crate.
 
 ### Changed
+- Hosts: `hosts/ios/ContentView.swift` and `hosts/android/MainActivity.kt` report the keyboard with `set_keyboard_height`, pass `resize` the insets without it, and show the field's Return key. The UniFFI `HostStatus` has a `return_key` field.
 - Flings decelerate like UIScrollView's normal rate: `FLING_K` is 0.002002 (`-ln(0.998)` per ms), was 0.003. A fling coasts about 1.5 times as far as before, on every platform.
 
 ## [0.1.2]

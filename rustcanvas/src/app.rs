@@ -20,6 +20,12 @@ pub struct Cx {
     /// Plugin calls made during this callback (see `plugin`), sent when it ends.
     pub(crate) calls: Vec<PluginCall>,
     pub(crate) next_token: Token,
+    /// The app asked to drop the text field focus (see `dismiss_keyboard`).
+    pub(crate) blur: bool,
+    /// The app asked for a line break at the caret (see `insert_newline`).
+    pub(crate) newline: bool,
+    /// The field the app asked to focus (see `focus_field`).
+    pub(crate) focus: Option<String>,
 }
 
 impl Cx {
@@ -30,12 +36,34 @@ impl Cx {
             busy_until: 0,
             calls: Vec::new(),
             next_token: 0,
+            blur: false,
+            newline: false,
+            focus: None,
         }
     }
 
     /// Something animates for the next `ms`: hosts keep drawing frames until then.
     pub fn animate(&mut self, ms: f32) {
         self.busy_until = self.busy_until.max(self.now + ms.ceil() as u64);
+    }
+
+    /// Takes focus off the text field, which hides the soft keyboard (a single-line `TextField`
+    /// does this on Return).
+    pub fn dismiss_keyboard(&mut self) {
+        self.blur = true;
+    }
+
+    /// Puts a line break at the caret of the focused field (a multi-line `TextField` or a
+    /// `TextEditor` does this on Return). It arrives as an `App::on_edit`, so it needs `App::caret_editing`;
+    /// without it nothing happens.
+    pub fn insert_newline(&mut self) {
+        self.newline = true;
+    }
+
+    /// Gives the text field `id` focus, so the soft keyboard opens (a `TextField` in a SwiftUI
+    /// alert does this when the alert appears). The field may be one this very update puts on screen.
+    pub fn focus_field(&mut self, id: &str) {
+        self.focus = Some(id.to_string());
     }
 }
 
@@ -136,6 +164,11 @@ pub trait App: Send + Sized + 'static {
     /// Per-screen facts worth asserting on. This is what agents read instead of pixels.
     fn state(&self) -> Value {
         Value::Null
+    }
+
+    /// The Return key the soft keyboard shows while `field` has focus (`UIReturnKeyType`, SwiftUI `submitLabel`).
+    fn return_key(&self, _field: &str) -> crate::ReturnKey {
+        crate::ReturnKey::Return
     }
 
     /// Dark theme? Drives `Theme` and the host's system bar style.

@@ -374,6 +374,8 @@ pub struct Runtime<A: App> {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) insets: Insets,
+    /// Height the soft keyboard covers, kept apart from `insets` (see `Ui::with_keyboard`).
+    pub(crate) keyboard: f32,
     pub clock: Clock,
     pub(crate) busy_until: u64,
     drag: Option<Drag<A::Action>>,
@@ -390,6 +392,12 @@ pub struct Runtime<A: App> {
     geoms: HashMap<String, AreaGeom>,
     /// `Ui::snap_scroll` ranges of the last frame.
     snaps: HashMap<String, f32>,
+    /// Scroll areas that hide the keyboard when a drag reaches it (`Ui::scroll_dismisses_keyboard`).
+    keyboard_scrolls: Vec<String>,
+    /// The focused field has to be scrolled above the keyboard (see `reveal_focus`).
+    reveal: bool,
+    /// The field that had focus in the last frame, to see it change.
+    last_focus: Option<String>,
     /// Measures, wraps and shapes this app's text (see `text`).
     pub(crate) text: std::sync::Arc<crate::text::TextEngine>,
     /// Atlas frames by name (`App::atlases`), so sprites that name one are pointed at their atlas.
@@ -467,6 +475,7 @@ impl<A: App> Runtime<A> {
             width: 0.0,
             height: 0.0,
             insets: Insets::default(),
+            keyboard: 0.0,
             clock: Clock::default(),
             busy_until: 0,
             drag: None,
@@ -477,6 +486,9 @@ impl<A: App> Runtime<A> {
             scrolls: HashMap::new(),
             geoms: HashMap::new(),
             snaps: HashMap::new(),
+            keyboard_scrolls: Vec::new(),
+            reveal: false,
+            last_focus: None,
             lists: HashMap::new(),
             density: 1.0,
             long_presses: 0,
@@ -531,6 +543,20 @@ impl<A: App> Runtime<A> {
         self.insets = insets;
     }
 
+    /// The height (points) the soft keyboard covers at the bottom, 0 when hidden. Pass the system insets to
+    /// `resize` WITHOUT the keyboard: it grows `safe` for fields and content but not the home-indicator inset a tab bar uses.
+    pub fn set_keyboard_height(&mut self, height: f32) {
+        let height = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        if height != self.keyboard {
+            self.reveal = true;
+        }
+        self.keyboard = height;
+    }
+
     pub fn now(&self) -> u64 {
         self.clock.now()
     }
@@ -547,6 +573,9 @@ impl<A: App> Runtime<A> {
 
     pub(crate) fn cx(&self) -> Cx {
         Cx {
+            blur: false,
+            newline: false,
+            focus: None,
             now: self.now(),
             busy_until: self.busy_until,
             calls: Vec::new(),
@@ -572,6 +601,55 @@ impl<A: App> Runtime<A> {
             Self::slots_of(&frame.natives)
         };
         (frame.cmds, slots)
+    }
+
+    /// With the soft keyboard up, scrolls the innermost vertical scroll area around the focused field
+    /// just far enough that the whole field shows above the keyboard (a SwiftUI `ScrollView` does this for a focused
+    /// `TextField` / `TextEditor`). True if an offset moved, so the frame has to be built again.
+    fn reveal_focus<AA>(&mut self, ui: &crate::ui::Ui<AA>) -> bool {
+        const MARGIN: f32 = 8.0;
+        if !self.reveal || self.keyboard <= 0.0 {
+            return false;
+        }
+        self.reveal = false;
+        let Some(f) = self
+            .focus
+            .as_ref()
+            .and_then(|id| ui.fields.iter().find(|x| &x.id == id))
+        else {
+            return false;
+        };
+        let (fr, cx, cy) = (f.rect, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0);
+        // the area that holds the field: its content (scrolled by `offset`) spans the field's middle
+        let Some(area) = ui
+            .scrolls
+            .iter()
+            .filter(|s| {
+                s.axis == crate::ui::Axis::Vertical
+                    && cx >= s.rect.x
+                    && cx <= s.rect.right()
+                    && cy >= s.rect.y - s.offset
+                    && cy <= s.rect.y - s.offset + s.content_len
+            })
+            .min_by(|a, b| (a.rect.w * a.rect.h).total_cmp(&(b.rect.w * b.rect.h)))
+        else {
+            return false;
+        };
+        let (top, bottom) = (area.rect.y, area.rect.bottom());
+        let by = if fr.h + 2.0 * MARGIN >= bottom - top || fr.y < top + MARGIN {
+            fr.y - (top + MARGIN) // too tall to fit, or above the view: its top at the view's top
+        } else if fr.bottom() > bottom - MARGIN {
+            fr.bottom() - (bottom - MARGIN)
+        } else {
+            return false;
+        };
+        let to = (area.offset + by).clamp(0.0, area.max_offset());
+        if (to - area.offset).abs() < 0.01 {
+            return false;
+        }
+        let id = area.id.clone();
+        self.scroll_to(&id, to);
+        true
     }
 
     /// Applies a user action (tap or agent) to the app.
@@ -912,7 +990,8 @@ impl<A: App> Runtime<A> {
             Theme::new(self.app.dark()),
             now,
             pressed,
-        );
+        )
+        .with_keyboard(self.keyboard);
         ui.focus = self.focus.clone();
         ui.selection = self.selection.clone();
         ui.sel_dragging = self.sel_drag.is_some();
@@ -932,6 +1011,7 @@ impl<A: App> Runtime<A> {
         self.busy_until = self.busy_until.max(ui.busy_until);
         self.lists = std::mem::take(&mut ui.lists);
         self.snaps = std::mem::take(&mut ui.scroll_snaps);
+        self.keyboard_scrolls = std::mem::take(&mut ui.keyboard_scrolls);
         // A variable-height list that measured rows above its top edge moved its offset to keep the
         // picture still: carry that into everything that remembers an offset.
         for (id, by) in std::mem::take(&mut ui.scroll_shifts) {
@@ -1000,6 +1080,15 @@ impl<A: App> Runtime<A> {
         }) {
             self.selection = None;
         }
+        // A field that gets focus (or a keyboard that comes up under it) is scrolled into view.
+        if self.focus != self.last_focus {
+            self.last_focus.clone_from(&self.focus);
+            self.reveal = self.focus.is_some();
+        }
+        if self.focus.is_none() {
+            self.reveal = false;
+        }
+        again |= self.reveal_focus(&ui);
         // The caret follows the focused field (only for apps that edit at the caret). A change that the frame
         // did not draw yet (a caret just created, a clamp) asks for one more pass.
         if A::caret_editing() {
@@ -1459,6 +1548,14 @@ impl<A: App> Runtime<A> {
                         s.offset = shown;
                         s.motion = None;
                         scrolled = true;
+                        // The finger dragged down onto the keyboard.
+                        if self.keyboard > 0.0
+                            && y >= self.height - self.keyboard
+                            && y > d.start.1
+                            && self.keyboard_scrolls.contains(&a.id)
+                        {
+                            self.focus = None;
+                        }
                     }
                     Claim::Hold(Some(id)) => {
                         scrolled = self.gesture(id, GestureEvent::HoldMove { x, y });
@@ -1759,6 +1856,14 @@ impl<A: App> Runtime<A> {
 
     // ---- keyboard -----------------------------------------------------------------------------
 
+    /// The Return key to show for the focused field.
+    pub fn return_key(&self) -> crate::ReturnKey {
+        self.focus
+            .as_deref()
+            .map(|f| self.app.return_key(f))
+            .unwrap_or_default()
+    }
+
     /// Should the host show the soft keyboard? (True while a text field has focus.)
     pub fn wants_keyboard(&mut self) -> bool {
         self.frame();
@@ -1801,7 +1906,18 @@ impl<A: App> Runtime<A> {
         }
         let mut cx = self.cx();
         let did = self.app.on_input(&field, input, &mut cx);
+        // `Cx::insert_newline`.
+        let newline = cx.newline;
         self.end_cx(cx);
+        if newline {
+            if let Some((info, caret)) = self.caret_state() {
+                let edit = Edit {
+                    range: caret.range(),
+                    text: "\n".into(),
+                };
+                return self.apply_edit(&field, edit, info.value.len());
+            }
+        }
         did
     }
 

@@ -224,6 +224,18 @@ pub enum Key {
     Enter,
 }
 
+/// Which key the soft keyboard shows where Return is (`UIReturnKeyType`, SwiftUI `submitLabel`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReturnKey {
+    /// "return" (the default of a `TextField` and a `TextEditor`).
+    #[default]
+    Return,
+    /// "done" (`.submitLabel(.done)`).
+    Done,
+    /// "search" (`.submitLabel(.search)`).
+    Search,
+}
+
 impl Key {
     pub fn parse(s: &str) -> Option<Key> {
         match s.trim().to_lowercase().as_str() {
@@ -271,13 +283,14 @@ pub struct Edit {
 
 impl Edit {
     /// Applies the edit to `buf`; true if it changed. A range that is out of bounds or splits a character
-    /// changes nothing. Control characters in `text` are dropped, like `Input::apply` does.
+    /// changes nothing. Control characters in `text` are dropped, like `Input::apply` does, except the line
+    /// break of `Cx::insert_newline`.
     pub fn apply(&self, buf: &mut String) -> bool {
         let (std::ops::Range { start, end }, text) = (
             self.range.clone(),
             self.text
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|c| !c.is_control() || *c == '\n')
                 .collect::<String>(),
         );
         if start > end
