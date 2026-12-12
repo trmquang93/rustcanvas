@@ -330,7 +330,9 @@ class KeyCatcher(context: Context) : View(context) {
         }
         if (next == action) return
         action = next
-        if (hasFocus()) (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(this)
+        // Also without focus: after `clearFocus` the input method can still serve this view, and focusing it again
+        // then reuses the old connection, with the old key. A no-op when the view is not served.
+        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(this)
     }
 
     override fun onCheckIsTextEditor() = true
