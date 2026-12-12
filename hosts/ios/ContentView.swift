@@ -21,6 +21,8 @@ struct ContentView: View {
     @State private var dark = false
     /// True while a Rust text field has focus: the keyboard is up.
     @State private var keyboard = false
+    /// The key where Return is on that keyboard: return, done or search, per field (`App::return_key`).
+    @State private var returnKey: HostReturnKey = .return
     /// Height the on-screen keyboard covers (SwiftUI does not count it as a safe-area inset here).
     @State private var keyboardHeight: CGFloat = 0
     /// Rust builds the accessibility tree only while VoiceOver is on.
@@ -75,7 +77,7 @@ struct ContentView: View {
                     sync()
                 }))
                 // Hidden view that owns the keyboard: Rust decides when it is needed.
-                .background(KeyCatcher(active: keyboard, onText: { if app.textInput(text: $0) { frame += 1 }; sync() }, onKey: { if app.key(key: $0) { frame += 1 }; sync() })
+                .background(KeyCatcher(active: keyboard, returnKey: returnKey, onText: { if app.textInput(text: $0) { frame += 1 }; sync() }, onKey: { if app.key(key: $0) { frame += 1 }; sync() })
                     .frame(width: 1, height: 1).opacity(0.01))
                 .onAppear {
                     plugins.onWake = { frame += 1; sync() }  // plugin events arrived: repaint
@@ -155,22 +157,26 @@ struct ContentView: View {
         return url.path
     }
 
-    /// The keyboard covers the home-indicator area too, so the bottom inset is whichever is larger.
-    private func withKeyboard(_ i: EdgeInsets) -> EdgeInsets {
-        EdgeInsets(top: i.top, leading: i.leading, bottom: max(i.bottom, keyboardHeight), trailing: i.trailing)
-    }
-
     /// Re-reads what Rust wants from the host: more frames, the keyboard.
     private func sync() {
         let status = app.status()
         animating = status.animating
         if status.keyboard != keyboard { keyboard = status.keyboard }
+        if status.returnKey != returnKey { returnKey = status.returnKey }
         if status.dark != dark { dark = status.dark }
         plugins.pump(status.calls)  // zero on idle frames: no extra call into Rust
     }
 
     private func resize(_ size: CGSize, _ safe: EdgeInsets) {
-        let i = withKeyboard(safe)
+        // The insets go to Rust WITHOUT the keyboard (`Ui::bar_inset` keeps a tab bar behind it); the keyboard goes in
+        // separately. SwiftUI's safe-area insets already include the keyboard, so with it up the bottom comes from the window.
+        var i = safe
+        if keyboardHeight > 0 {
+            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }.first { $0.isKeyWindow }
+            i.bottom = window?.safeAreaInsets.bottom ?? 0
+        }
+        app.setKeyboardHeight(height: Float(keyboardHeight))
         app.resize(
             width: Float(size.width), height: Float(size.height),
             insets: Insets(top: Float(i.top), left: Float(i.leading), bottom: Float(i.bottom), right: Float(i.trailing))
@@ -418,6 +424,7 @@ final class GestureView: UIView {
 /// committed text becomes `text_input`, delete and return become keys. Rust owns the text.
 struct KeyCatcher: UIViewRepresentable {
     var active: Bool
+    var returnKey: HostReturnKey
     var onText: (String) -> Void
     var onKey: (HostKey) -> Void
 
@@ -426,6 +433,11 @@ struct KeyCatcher: UIViewRepresentable {
     func updateUIView(_ view: CatcherView, context: Context) {
         view.onText = onText
         view.onKey = onKey
+        let type: UIReturnKeyType = switch returnKey { case .return: .default; case .done: .done; case .search: .search }
+        if view.returnKey != type {
+            view.returnKey = type
+            if view.isFirstResponder { view.reloadInputViews() }  // the label of the key on a keyboard that is already up
+        }
         if active && !view.isFirstResponder {
             DispatchQueue.main.async { _ = view.becomeFirstResponder() }
         } else if !active && view.isFirstResponder {
@@ -445,7 +457,8 @@ final class CatcherView: UIView, UIKeyInput {
     var autocorrectionType: UITextAutocorrectionType { get { .no } set {} }
     var autocapitalizationType: UITextAutocapitalizationType { get { .sentences } set {} }
     var spellCheckingType: UITextSpellCheckingType { get { .no } set {} }
-    var returnKeyType: UIReturnKeyType { get { .done } set {} }
+    var returnKey: UIReturnKeyType = .default
+    var returnKeyType: UIReturnKeyType { get { returnKey } set {} }
     var keyboardType: UIKeyboardType { get { .default } set {} }
 
     func insertText(_ text: String) {

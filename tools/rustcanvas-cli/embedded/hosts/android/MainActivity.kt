@@ -13,6 +13,7 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -33,7 +34,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -64,6 +68,7 @@ import io.github.trmquang93.rustcanvas.plugin.RustCanvasSlot
 import uniffi.__CRATE__.A11yLive
 import uniffi.__CRATE__.A11yRole
 import uniffi.__CRATE__.HostKey
+import uniffi.__CRATE__.HostReturnKey
 import uniffi.__CRATE__.UiApp
 import uniffi.__CRATE__.DrawCmd
 import uniffi.__CRATE__.Insets
@@ -74,6 +79,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Rust lays out against the insets and the keyboard height it is given: the system must not pan the window as well.
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         // Debug aid for screenshots: `am start ... --ei autoplay N` presses "+" N times.
         val autoplay = intent.getIntExtra("autoplay", 0)
         setContent { RustView(filesDir.absolutePath, autoplay, intent.getStringExtra("rustCanvasOmit")) }
@@ -106,7 +113,9 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     // Bumped when Rust says the scene changed, so the canvas repaints.
     var frame by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val insets = WindowInsets.safeDrawing
+    // The system insets WITHOUT the keyboard (`Ui::bar_inset` keeps a tab bar behind it); the keyboard goes to Rust separately.
+    val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val ime = WindowInsets.ime
     val layoutDir = LocalLayoutDirection.current
 
     val d = density.density
@@ -119,6 +128,8 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
 
     // True while a Rust text field has focus: the keyboard is up.
     var keyboard by remember { mutableStateOf(false) }
+    // The key where Return is on that keyboard (`App::return_key`).
+    var returnKey by remember { mutableStateOf(HostReturnKey.RETURN) }
 
     // True while the Rust app can go back: the system back press is then Rust's `back`, not "leave".
     var canGoBack by remember { mutableStateOf(false) }
@@ -142,6 +153,7 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
         snapshotFlow { frame }.collect {
             val status = app.status() // one JNA call: each one costs ~0.5 ms on a low-end phone
             if (status.keyboard != keyboard) keyboard = status.keyboard
+            if (status.returnKey != returnKey) returnKey = status.returnKey
             if (status.dark != dark) dark = status.dark
             if (status.back != canGoBack) canGoBack = status.back
             plugins.pump(status.calls) // zero on idle frames: no extra call into Rust
@@ -185,7 +197,7 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
                 it.onKey = { key -> if (app.key(key)) frame++ }
             }
         },
-        update = { it.setActive(keyboard) },
+        update = { it.setReturnKey(returnKey); it.setActive(keyboard) },
     )
     Canvas(
         Modifier
@@ -224,9 +236,11 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
         val left = insets.getLeft(density, layoutDir) / d
         val bottom = insets.getBottom(density) / d
         val right = insets.getRight(density, layoutDir) / d
-        val layout = floatArrayOf(w, h, top, left, bottom, right)
+        val keyboardHeight = ime.getBottom(density) / d  // from the screen bottom, like iOS's keyboard frame
+        val layout = floatArrayOf(w, h, top, left, bottom, right, keyboardHeight)
         if (!layout.contentEquals(lastLayout.value)) {
             lastLayout.value = layout
+            app.setKeyboardHeight(keyboardHeight)
             app.resize(w, h, Insets(top = top, left = left, bottom = bottom, right = right))
         }
         natives.clear()
@@ -266,6 +280,7 @@ class KeyCatcher(context: Context) : View(context) {
     var onText: (String) -> Unit = {}
     var onKey: (HostKey) -> Unit = {}
     private var composing = 0
+    private var action = EditorInfo.IME_ACTION_UNSPECIFIED
 
     init {
         isFocusable = true
@@ -284,11 +299,23 @@ class KeyCatcher(context: Context) : View(context) {
         }
     }
 
+    /** The label of the Return key: a change restarts the input so a keyboard that is already up shows it. */
+    fun setReturnKey(key: HostReturnKey) {
+        val next = when (key) {
+            HostReturnKey.RETURN -> EditorInfo.IME_ACTION_UNSPECIFIED
+            HostReturnKey.DONE -> EditorInfo.IME_ACTION_DONE
+            HostReturnKey.SEARCH -> EditorInfo.IME_ACTION_SEARCH
+        }
+        if (next == action) return
+        action = next
+        if (hasFocus()) (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(this)
+    }
+
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        outAttrs.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         composing = 0
         return object : BaseInputConnection(this, false) {
             // A composing word is shown live: replace what the last call inserted.

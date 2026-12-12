@@ -2,7 +2,7 @@
 //! `register_native`, `take_calls`, `deliver`), the way `RustCanvasPluginHost` in the Swift and Kotlin kits uses it.
 //! Logic of the plugins themselves is tested in `rustcanvas/tests/plugin_flows.rs`.
 use plugin_demo::rustcanvas_host::{
-    HostStatus, Insets, NativeDecl, PluginCall, PluginEvent, PointerPhase, UiApp,
+    HostReturnKey, HostStatus, Insets, NativeDecl, PluginCall, PluginEvent, PointerPhase, UiApp,
 };
 use serde_json::Value;
 
@@ -90,6 +90,7 @@ fn host_calls_in_status_is_zero_on_idle_frames_and_counts_a_burst_in_the_same_ca
                 HostStatus {
                     animating: false,
                     keyboard: false,
+                    return_key: HostReturnKey::Return,
                     dark: false,
                     back: false,
                     calls: 0

@@ -84,7 +84,9 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 
 `ui.text_field(id, rect, &value, placeholder)`. App owns the string: `App::on_input(field, Input, cx)` (`Text | Backspace | Submit`, `input.apply(&mut s)`). Runtime owns focus (tap focuses; empty space dismisses).
 
-- Host watches `wants_keyboard()`; a hidden view (iOS `UIKeyInput`, Android `InputConnection`) forwards input. Keyboard = bottom inset.
+- Host watches `wants_keyboard()`; a hidden view (iOS `UIKeyInput`, Android `InputConnection`) forwards input. The host passes `resize` the insets without the keyboard and the keyboard to `set_keyboard_height`: `ui.safe` ends at the keyboard, `ui.bar_inset()` stays the home indicator (a tab bar stays behind the keyboard). A focused field the keyboard covers is scrolled just above it.
+- `App::return_key(field)`: `Return | Done | Search` on the keyboard. `cx.dismiss_keyboard()`, `cx.focus_field(id)`, `cx.insert_newline()` (Return in a multi-line field). `ui.scroll_dismisses_keyboard(id)`: dragging that area down onto the keyboard drops focus.
+- `ui.text_field_styled(id, rect, &value, placeholder, FieldStyle { size, pad_x, chrome })`; `ui.text_area(id, rect, &value, placeholder, AreaStyle { .. })`: wraps, up to `max_lines`, no box drawn.
 - Agents: `focus <field>`, `type <text>`, `key Backspace|Enter`; `describe()` has `fields`, `keyboard`.
 - Default caret: at the end; a long value shows its end.
 
@@ -94,7 +96,7 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 - Bubble: **Cut**, **Copy**, **Paste**, **Select All** (`Selection:Cut|Copy|Paste|SelectAll`). Code shared with selectable text (`FieldInfo::view` = `SelectableInfo`).
 - Paste is the runtime's: the `clipboard` reply edits at the caret of that moment (control chars dropped), never reaches `on_host`; nothing if focus was lost.
 - Agents: `select <field> <start> <end>` (equal = caret), `select <field> "words"`, `do Select:<field>`, `paste`, `deselect` (range to caret), `type`, `key Backspace`. `describe()["fields"][i]["caret"] = {start, end, backwards, menu}`; `["selection"]` has `"field": true`.
-- Limits: no edge autoscroll while dragging a handle; one line; no IME marked text; no drop handle.
+- Limits: no edge autoscroll while dragging a handle; one line (`text_area` wraps); no IME marked text; no drop handle.
 
 ## Scrolling
 

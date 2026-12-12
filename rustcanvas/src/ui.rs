@@ -26,6 +26,39 @@ pub fn paragraph_height(text: &str, width: f32, size: f32) -> f32 {
     wrap(text, width, size).len() as f32 * size * LINE_HEIGHT
 }
 
+/// The look of a text field (`Ui::text_field_styled`). `Default` is `text_field`'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FieldStyle {
+    pub size: f32,
+    pub pad_x: f32,
+    /// Draw the rounded fill and the focus ring.
+    pub chrome: bool,
+}
+
+impl Default for FieldStyle {
+    fn default() -> Self {
+        FieldStyle {
+            size: 17.0,
+            pad_x: 14.0,
+            chrome: true,
+        }
+    }
+}
+
+/// The look of a `Ui::text_area`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaStyle {
+    pub size: f32,
+    /// Distance from one line to the next.
+    pub line_h: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    /// At most this many lines are shown; a longer text scrolls to keep the caret in view.
+    pub max_lines: usize,
+    pub color: Argb,
+    pub placeholder: Argb,
+}
+
 /// Options for [`Ui::sprite_with`]. `SpriteOpts::default()` draws the whole image, unrotated and unflipped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpriteOpts {
@@ -257,6 +290,11 @@ pub struct Ui<A> {
     pub safe: Rect,
     /// The raw system insets (notch, home indicator, keyboard, side cutouts).
     pub insets: Insets,
+    /// Height the soft keyboard covers (0 = hidden); already folded into `insets.bottom` and `safe`.
+    pub keyboard: f32,
+    /// The bottom inset without the keyboard (the home indicator). Chrome that the keyboard covers instead of
+    /// riding above it (a tab bar) is placed with this, see `bar_inset`.
+    home_bottom: f32,
     /// Milliseconds on the app clock; drive animations from this.
     pub now: u64,
     /// Latest time at which something is still moving (see `animate_until`).
@@ -269,6 +307,8 @@ pub struct Ui<A> {
     pub scroll_offsets: HashMap<String, f32>,
     /// Scroll areas that snap (`snap_scroll`): id -> range from the top, handed to the runtime each frame.
     pub scroll_snaps: HashMap<String, f32>,
+    /// See `scroll_dismisses_keyboard`.
+    pub keyboard_scrolls: Vec<String>,
     /// Row heights of the variable-height lists, handed in and out by the runtime.
     pub lists: HashMap<String, ListMeasure>,
     /// Offset corrections a list made this frame (it measured a row above the viewport top): the
@@ -322,12 +362,15 @@ impl<A: Clone + PartialEq> Ui<A> {
             viewport,
             safe,
             insets,
+            keyboard: 0.0,
+            home_bottom: insets.bottom,
             now,
             busy_until: 0,
             pressed,
             focus: None,
             scroll_offsets: HashMap::new(),
             scroll_snaps: HashMap::new(),
+            keyboard_scrolls: Vec::new(),
             lists: HashMap::new(),
             scroll_shifts: HashMap::new(),
             fields: Vec::new(),
@@ -343,6 +386,31 @@ impl<A: Clone + PartialEq> Ui<A> {
             order: 0,
             clips: Vec::new(),
         }
+    }
+
+    /// Tells the frame that the soft keyboard covers `height` points of the bottom. `safe` and `insets.bottom`
+    /// grow to the keyboard (content and fields stay above it); `bar_inset` keeps the home-indicator inset alone.
+    pub fn with_keyboard(mut self, height: f32) -> Self {
+        let kb = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        self.keyboard = kb;
+        self.insets.bottom = self.home_bottom.max(kb);
+        self.safe = Rect::new(
+            self.insets.left,
+            self.insets.top,
+            self.safe.w,
+            (self.viewport.h - self.insets.top - self.insets.bottom).max(0.0),
+        );
+        self
+    }
+
+    /// The bottom inset for chrome that stays behind the keyboard (a tab bar): the home indicator, never the
+    /// keyboard. `viewport.bottom() - safe.bottom()` is not that, it includes the keyboard.
+    pub fn bar_inset(&self) -> f32 {
+        self.home_bottom
     }
 
     /// Declares that something animates until `time` (ms on the app clock).
@@ -1100,10 +1168,25 @@ impl<A: Clone + PartialEq> Ui<A> {
     /// keyboard). The caret is at the end, or wherever the user put it when the app edits at the caret.
     /// `id` must be stable and unique on screen: it is the agent's handle too.
     pub fn text_field(&mut self, id: &str, r: Rect, value: &str, placeholder: &str) {
+        self.text_field_styled(id, r, value, placeholder, FieldStyle::default());
+    }
+
+    /// `text_field` with its look chosen by the caller (a SwiftUI `TextField` drawn inside the caller's own
+    /// bar: no fill, no focus ring, its own font size).
+    pub fn text_field_styled(
+        &mut self,
+        id: &str,
+        r: Rect,
+        value: &str,
+        placeholder: &str,
+        style: FieldStyle,
+    ) {
         let focused = self.focus.as_deref() == Some(id);
         let t = &self.theme;
         let (card, text, muted, accent) = (t.card, t.text, t.muted, t.accent);
-        if focused {
+        if !style.chrome {
+            // nothing behind the text: the caller drew the bar
+        } else if focused {
             // The ring sits 2 pt outside the field. A field as wide as its scroll area (or the screen) would have
             // the outer half cut off by that clip, so the ring then goes inside the field instead.
             let bg = self.theme.bg;
@@ -1123,8 +1206,13 @@ impl<A: Clone + PartialEq> Ui<A> {
         } else {
             self.fill(r, 12.0, card);
         }
-        let size = 17.0;
-        let inner = Rect::new(r.x + 14.0, r.y, (r.w - 28.0).max(0.0), r.h);
+        let size = style.size;
+        let inner = Rect::new(
+            r.x + style.pad_x,
+            r.y,
+            (r.w - 2.0 * style.pad_x).max(0.0),
+            r.h,
+        );
         let caret = self
             .caret
             .clone()
@@ -1297,11 +1385,207 @@ impl<A: Clone + PartialEq> Ui<A> {
         }
     }
 
+    /// A multi-line text field (SwiftUI `TextField(axis: .vertical)`): the value wraps to `r`'s width.
+    /// Focus, the caret, tapping into a line, selection and the edit bubble work as in `text_field`. Nothing is drawn
+    /// behind the text (the caller draws the box, whose height it chooses from the number of lines).
+    pub fn text_area(
+        &mut self,
+        id: &str,
+        r: Rect,
+        value: &str,
+        placeholder: &str,
+        style: AreaStyle,
+    ) {
+        let focused = self.focus.as_deref() == Some(id);
+        let accent = self.theme.accent;
+        let size = style.size;
+        let inner = Rect::new(
+            r.x + style.pad_x,
+            r.y + style.pad_y,
+            (r.w - 2.0 * style.pad_x).max(0.0),
+            (r.h - 2.0 * style.pad_y).max(0.0),
+        );
+        let caret = self
+            .caret
+            .clone()
+            .filter(|c| c.id == id && focused && self.caret_edits);
+        let mut lines = crate::text::wrap_ranges(value, inner.w, size, false);
+        if lines.is_empty() {
+            lines.push(0..0);
+        }
+        // Wrapping trims the spaces a line ends with; the caret must still be able to stand after them.
+        for i in 0..lines.len() {
+            let limit = lines.get(i + 1).map_or(value.len(), |n| n.start);
+            while lines[i].end < limit && value[lines[i].end..].starts_with(' ') {
+                lines[i].end += 1;
+            }
+        }
+        let (anchor, focus) = caret.as_ref().map_or((value.len(), value.len()), |c| {
+            (
+                floor_boundary(value, c.anchor),
+                floor_boundary(value, c.focus),
+            )
+        });
+        let (lo, hi) = (anchor.min(focus), anchor.max(focus));
+        let max = style.max_lines.max(1);
+        let caret_line = lines.iter().rposition(|l| l.start <= focus).unwrap_or(0);
+        let mut first = lines.len().saturating_sub(max);
+        if focused && caret_line < first {
+            first = caret_line;
+        }
+        let shown: Vec<std::ops::Range<usize>> = lines.into_iter().skip(first).take(max).collect();
+        let boxes: Vec<Rect> = (0..shown.len())
+            .map(|i| {
+                Rect::new(
+                    inner.x,
+                    inner.y + i as f32 * style.line_h,
+                    inner.w,
+                    style.line_h,
+                )
+            })
+            .collect();
+        let from = shown.first().map_or(0, |l| l.start);
+        let mut view = SelectableInfo {
+            id: id.to_string(),
+            text: value.to_string(),
+            rect: inner,
+            lines: shown.clone(),
+            visible: true,
+            sel_rects: Vec::new(),
+            bubble: None,
+            boxes: boxes.clone(),
+            size,
+            bold: false,
+            handles: Vec::new(),
+        };
+        let mut bar = None;
+        self.cmds.push(DrawCmd::PushClip {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        });
+        if value.is_empty() {
+            let first_line = Rect::new(inner.x, inner.y, inner.w, style.line_h);
+            self.text(
+                placeholder,
+                first_line,
+                size,
+                false,
+                style.placeholder,
+                TextAlign::Left,
+            );
+        }
+        for (range, b) in shown.iter().zip(&boxes) {
+            let line = &value[range.clone()];
+            if caret.is_some() && lo < hi && lo < range.end && hi > range.start {
+                for (x0, x1) in crate::text::spans(
+                    line,
+                    lo.max(range.start) - range.start,
+                    hi.min(range.end) - range.start,
+                    size,
+                    false,
+                ) {
+                    if let Some(rect) = Rect::new(b.x + x0, b.y, x1 - x0, b.h).intersect(&r) {
+                        self.fill(rect, 3.0, with_alpha(accent, 0.35));
+                        view.sel_rects.push(rect);
+                    }
+                }
+            }
+            if !line.is_empty() {
+                self.text(
+                    line.to_string(),
+                    *b,
+                    size,
+                    false,
+                    style.color,
+                    TextAlign::Left,
+                );
+            }
+        }
+        if focused && lo == hi {
+            let (cx, cy) = view.caret_point(focus);
+            let h = size * 1.2;
+            self.fill(
+                Rect::new(cx.min(inner.right() - 1.0), cy - h / 2.0, 2.0, h),
+                1.0,
+                accent,
+            );
+            bar = Some(Rect::new(cx, cy - style.line_h / 2.0, 0.0, style.line_h));
+        }
+        self.cmds.push(DrawCmd::PopClip);
+        self.fields.push(FieldInfo {
+            id: id.to_string(),
+            rect: r,
+            value: value.to_string(),
+            view: view.clone(),
+        });
+        let mut n = Node::new(Role::TextField, r);
+        n.label = Some(
+            if placeholder.is_empty() {
+                id
+            } else {
+                placeholder
+            }
+            .to_string(),
+        );
+        n.value = Some(value.to_string());
+        n.focused = focused;
+        n.id = Some(id.to_string());
+        if caret.is_some() && lo < hi {
+            n.selected_text = Some(value[lo..hi].to_string());
+        }
+        self.interactive(n, Target::Focus(id.to_string()));
+        if self.caret_edits {
+            self.gesture(&format!("{}{id}", region::FIELD_TEXT), r, Kinds::LONG_PRESS);
+        }
+        if let Some(menu) = caret.map(|c| c.menu) {
+            let mut info = view;
+            if let (Some(a), Some(b)) = (
+                info.sel_rects.first().copied(),
+                info.sel_rects.last().copied(),
+            ) {
+                let mut ends = Vec::new();
+                if lo >= from {
+                    ends.push((region::FIELD_START, a.x, a));
+                }
+                ends.push((region::FIELD_END, b.right(), b));
+                info.handles = self.selection_handles(id, &ends);
+            }
+            if !self.sel_dragging && (lo < hi || menu) {
+                let mut ops = Vec::new();
+                if lo < hi {
+                    ops.extend([SelOp::Cut, SelOp::Copy]);
+                }
+                ops.push(SelOp::Paste);
+                if !value.is_empty() && !(lo == 0 && hi == value.len()) {
+                    ops.push(SelOp::SelectAll);
+                }
+                let (a, b) = (
+                    info.sel_rects.first().copied().or(bar),
+                    info.sel_rects.last().copied().or(bar),
+                );
+                if let (Some(a), Some(b)) = (a, b) {
+                    info.bubble = self.selection_bubble(a, b, &ops);
+                }
+            }
+            if let Some(f) = self.fields.last_mut() {
+                f.view = info;
+            }
+        }
+    }
+
     /// The area `id` snaps like UIKit's `targetContentOffset`: when a release would come to rest strictly
     /// between 0 and `range`, it settles at 0 (rest point in the first half) or at `range` (the second half) instead.
     /// Call it on the same frame as the `scroll_area`.
     pub fn snap_scroll(&mut self, id: &str, range: f32) {
         self.scroll_snaps.insert(id.to_string(), range);
+    }
+
+    /// Dragging scroll area `id` down onto the soft keyboard hides it
+    /// (`.scrollDismissesKeyboard(.interactively)`, without the keyboard following the finger).
+    pub fn scroll_dismisses_keyboard(&mut self, id: &str) {
+        self.keyboard_scrolls.push(id.to_string());
     }
 
     /// A vertically scrolling, clipped area. Lay content out inside the rect handed to `content`
@@ -1671,7 +1955,7 @@ impl<A: Clone + PartialEq> Ui<A> {
 
     /// A bottom tab bar (clears the home indicator). Returns the content area above it, inset by 16.
     pub fn tab_bar(&mut self, tabs: &[(&str, A, bool)]) -> Rect {
-        let insets_bottom = self.viewport.bottom() - self.safe.bottom();
+        let insets_bottom = self.bar_inset();
         let bar_h = TAB_H + insets_bottom;
         let bar = Rect::new(0.0, self.viewport.bottom() - bar_h, self.viewport.w, bar_h);
         let card = self.theme.card;
@@ -1694,11 +1978,13 @@ impl<A: Clone + PartialEq> Ui<A> {
             n.selected = Some(*selected);
             self.interactive(n, Target::Action(action.clone()));
         }
+        // With the keyboard up the bar is behind it: content ends at the keyboard, not at the hidden bar.
+        let bottom = bar.y.min(self.safe.bottom());
         Rect::new(
             self.safe.x,
             self.safe.y,
             self.safe.w,
-            (bar.y - self.safe.y).max(0.0),
+            (bottom - self.safe.y).max(0.0),
         )
         .inset(16.0)
     }
@@ -1853,6 +2139,33 @@ mod tests {
             vec!["aaa bbb", "ccc"]
         );
         assert_eq!(wrap("a\nb", 1000.0, 16.0), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn tab_bar_stays_behind_the_keyboard_and_the_content_ends_at_it() {
+        let insets = Insets {
+            top: 50.0,
+            left: 0.0,
+            bottom: 34.0,
+            right: 0.0,
+        };
+        let mut plain = Ui::<u8>::new(400.0, 800.0, insets, Theme::new(false), 0, None);
+        let rest = plain.tab_bar(&[("A", 1, true), ("B", 2, false)]);
+        let mut ui =
+            Ui::<u8>::new(400.0, 800.0, insets, Theme::new(false), 0, None).with_keyboard(300.0);
+        assert_eq!(
+            ui.safe.bottom(),
+            500.0,
+            "fields still lay out above the keyboard"
+        );
+        assert_eq!(ui.bar_inset(), 34.0, "the bar ignores the keyboard");
+        let content = ui.tab_bar(&[("A", 1, true), ("B", 2, false)]);
+        let hit = |ui: &Ui<u8>| ui.hits.iter().map(|h| h.rect.bottom()).fold(0.0, f32::max);
+        assert_eq!(hit(&ui), hit(&plain), "tab bar hit areas did not move");
+        assert!(
+            content.bottom() <= 500.0 + 0.01 && content.bottom() < rest.bottom(),
+            "content ends at the keyboard"
+        );
     }
 
     #[test]

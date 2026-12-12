@@ -31,7 +31,8 @@ pub mod ui;
 pub use a11y::{A11yNode, Live, Role};
 pub use app::{App, Cx, Env};
 pub use draw::{
-    host_images, Argb, AtlasAsset, Dir, DrawCmd, Edit, ImageAsset, Input, Key, Phase, TextAlign,
+    host_images, Argb, AtlasAsset, Dir, DrawCmd, Edit, ImageAsset, Input, Key, Phase, ReturnKey,
+    TextAlign,
 };
 pub use geom::{Edges, Insets, Rect, Stack};
 pub use gesture::{BackDrag, GestureEvent, Kinds, PinchPhase, EDGE_BACK_W};
@@ -41,7 +42,7 @@ pub use plugin::{Haptic, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, R
 pub use runtime::Runtime;
 pub use select::{Caret, SelOp, SelectableInfo, Selection};
 pub use text::{FontSource, TextEngine};
-pub use ui::{Axis, ButtonKind, SpriteOpts, Target, Ui};
+pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, SpriteOpts, Target, Ui};
 
 /// Generates the Swift/Kotlin API for an `App` through UniFFI. Use once, in the app's cdylib crate
 /// (which needs `uniffi` as a dependency). Hosts get `UiApp` plus the draw/input types.
@@ -71,6 +72,8 @@ macro_rules! host {
                 pub animating: bool,
                 /// A text field has focus: show the soft keyboard.
                 pub keyboard: bool,
+                /// The Return key to show on that keyboard.
+                pub return_key: HostReturnKey,
                 /// Dark theme: match the system bars.
                 pub dark: bool,
                 /// The app can go back: intercept the system back press (`UiApp::back`).
@@ -210,6 +213,14 @@ macro_rules! host {
             pub enum HostKey {
                 Backspace,
                 Enter,
+            }
+
+            /// The Return key the soft keyboard shows (`UIReturnKeyType`).
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, ::uniffi::Enum)]
+            pub enum HostReturnKey {
+                Return,
+                Done,
+                Search,
             }
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq, ::uniffi::Enum)]
@@ -422,6 +433,13 @@ macro_rules! host {
                     );
                 }
 
+                /// The height (points) the soft keyboard covers at the bottom, 0 when hidden. Give
+                /// `resize` the system insets without the keyboard and report it here instead, so content stays
+                /// above the keyboard while a tab bar stays behind it.
+                pub fn set_keyboard_height(&self, height: f32) {
+                    self.rt.lock().unwrap().set_keyboard_height(height);
+                }
+
                 /// Gives Rust the font files the host draws text with (TTF/OTF bytes; `bold` falls back to
                 /// `regular`), so wrapping and sizes use real glyph metrics. Call before the first `scene()`;
                 /// false (and nothing changes) if the bytes are not a font. Without it, an app that does not
@@ -579,6 +597,11 @@ macro_rules! host {
                     HostStatus {
                         animating,
                         keyboard,
+                        return_key: match rt.return_key() {
+                            $crate::ReturnKey::Return => HostReturnKey::Return,
+                            $crate::ReturnKey::Done => HostReturnKey::Done,
+                            $crate::ReturnKey::Search => HostReturnKey::Search,
+                        },
                         dark: $crate::App::dark(&rt.app),
                         back: $crate::App::back(&rt.app).is_some(),
                         calls: rt.pending_calls() as u32,
