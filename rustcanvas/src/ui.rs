@@ -267,6 +267,8 @@ pub struct Ui<A> {
     pub focus: Option<String>,
     /// Scroll position of each scroll area by id (the runtime owns it; areas clamp it).
     pub scroll_offsets: HashMap<String, f32>,
+    /// Scroll areas that snap (`snap_scroll`): id -> range from the top, handed to the runtime each frame.
+    pub scroll_snaps: HashMap<String, f32>,
     /// Row heights of the variable-height lists, handed in and out by the runtime.
     pub lists: HashMap<String, ListMeasure>,
     /// Offset corrections a list made this frame (it measured a row above the viewport top): the
@@ -325,6 +327,7 @@ impl<A: Clone + PartialEq> Ui<A> {
             pressed,
             focus: None,
             scroll_offsets: HashMap::new(),
+            scroll_snaps: HashMap::new(),
             lists: HashMap::new(),
             scroll_shifts: HashMap::new(),
             fields: Vec::new(),
@@ -1294,6 +1297,13 @@ impl<A: Clone + PartialEq> Ui<A> {
         }
     }
 
+    /// The area `id` snaps like UIKit's `targetContentOffset`: when a release would come to rest strictly
+    /// between 0 and `range`, it settles at 0 (rest point in the first half) or at `range` (the second half) instead.
+    /// Call it on the same frame as the `scroll_area`.
+    pub fn snap_scroll(&mut self, id: &str, range: f32) {
+        self.scroll_snaps.insert(id.to_string(), range);
+    }
+
     /// A vertically scrolling, clipped area. Lay content out inside the rect handed to `content`
     /// (its top is shifted up by the scroll offset; its height is `content_h`). Hit regions inside
     /// are clipped to the area. Drag, fling and bounce are handled by the runtime. `id` must be stable.
@@ -1330,6 +1340,29 @@ impl<A: Clone + PartialEq> Ui<A> {
         );
     }
 
+    /// `scroll_area_padded` without the scroll indicator line (SwiftUI `ScrollView { }` whose indicator the old
+    /// screen never shows at rest, e.g. the day detail).
+    pub fn scroll_area_padded_bare(
+        &mut self,
+        id: &str,
+        r: Rect,
+        pad_top: f32,
+        pad_bottom: f32,
+        content_h: f32,
+        content: impl FnOnce(&mut Self, Rect),
+    ) {
+        self.scroll_area_axis_with(
+            id,
+            Axis::Vertical,
+            r,
+            pad_top,
+            pad_bottom,
+            content_h,
+            false,
+            content,
+        );
+    }
+
     /// A horizontally scrolling, clipped area: `scroll_area` turned sideways. `content` gets a rect
     /// `content_w` wide whose left edge is shifted left by the scroll offset.
     pub fn hscroll_area(
@@ -1340,6 +1373,17 @@ impl<A: Clone + PartialEq> Ui<A> {
         content: impl FnOnce(&mut Self, Rect),
     ) {
         self.scroll_area_axis(id, Axis::Horizontal, r, 0.0, 0.0, content_w, content);
+    }
+
+    /// `hscroll_area` without the scroll indicator line (SwiftUI `ScrollView(.horizontal, showsIndicators: false)`).
+    pub fn hscroll_area_bare(
+        &mut self,
+        id: &str,
+        r: Rect,
+        content_w: f32,
+        content: impl FnOnce(&mut Self, Rect),
+    ) {
+        self.scroll_area_axis_with(id, Axis::Horizontal, r, 0.0, 0.0, content_w, false, content);
     }
 
     /// The one scroll widget behind `scroll_area` and `hscroll_area`: `content_len` is measured along
@@ -1353,6 +1397,22 @@ impl<A: Clone + PartialEq> Ui<A> {
         pad_start: f32,
         pad_end: f32,
         content_len: f32,
+        content: impl FnOnce(&mut Self, Rect),
+    ) {
+        self.scroll_area_axis_with(id, axis, r, pad_start, pad_end, content_len, true, content);
+    }
+
+    /// `scroll_area_axis` with the scroll indicator line switched on or off.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_area_axis_with(
+        &mut self,
+        id: &str,
+        axis: Axis,
+        r: Rect,
+        pad_start: f32,
+        pad_end: f32,
+        content_len: f32,
+        indicator: bool,
         content: impl FnOnce(&mut Self, Rect),
     ) {
         let content_len = content_len + pad_start + pad_end;
@@ -1421,7 +1481,7 @@ impl<A: Clone + PartialEq> Ui<A> {
         for s in &mut self.natives[native_mark..] {
             s.visible = s.visible.intersect(&r).unwrap_or_default();
         }
-        if max > 0.0 {
+        if indicator && max > 0.0 {
             let (track_len, track) = match axis {
                 Axis::Vertical => (
                     (r.h - 4.0).max(0.0),

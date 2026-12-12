@@ -21,8 +21,9 @@ use std::ops::Range;
 /// arena picks its winner. Points are about the same physical size on every screen, so the slop is
 /// the same in points; `Runtime::set_density` only rounds it up to whole device pixels.
 pub const TOUCH_SLOP: f32 = 10.0;
-/// Fling deceleration: velocity decays as `e^(-FLING_K * ms)`.
-const FLING_K: f32 = 0.003;
+/// Fling deceleration: velocity decays as `e^(-FLING_K * ms)`. UIScrollView's `.normal` deceleration rate keeps
+/// 0.998 of the speed per ms, so k = -ln(0.998); a fling coasts as far as it does in a UIKit list (was 0.003).
+const FLING_K: f32 = 0.002002;
 /// A fling stops once it is slower than this (points per ms).
 const FLING_STOP: f32 = 0.02;
 /// Releases slower than this (points per ms) do not fling.
@@ -139,7 +140,7 @@ struct LongCand<A> {
 /// A recognizer that competes for the first move past the slop, innermost first (rule 2).
 enum Rival {
     Scroll(String, Axis),
-    Drag(String),
+    Drag(String, bool),
 }
 
 /// The gesture arena's entry for one pointer sequence: the candidates found at touch-down and,
@@ -387,6 +388,8 @@ pub struct Runtime<A: App> {
     scrolls: HashMap<String, ScrollState>,
     /// Extent of each scroll area, learned from the last frame.
     geoms: HashMap<String, AreaGeom>,
+    /// `Ui::snap_scroll` ranges of the last frame.
+    snaps: HashMap<String, f32>,
     /// Measures, wraps and shapes this app's text (see `text`).
     pub(crate) text: std::sync::Arc<crate::text::TextEngine>,
     /// Atlas frames by name (`App::atlases`), so sprites that name one are pointed at their atlas.
@@ -473,6 +476,7 @@ impl<A: App> Runtime<A> {
             focus: None,
             scrolls: HashMap::new(),
             geoms: HashMap::new(),
+            snaps: HashMap::new(),
             lists: HashMap::new(),
             density: 1.0,
             long_presses: 0,
@@ -646,6 +650,27 @@ impl<A: App> Runtime<A> {
         }
     }
 
+    /// Where a release settles when the area snaps (`Ui::snap_scroll`): the rest point the fling
+    /// would reach, if it lies inside `(0, range)`, picks 0 or `range` (UIKit `scrollViewWillEndDragging`).
+    fn snap_motion(&self, id: &str, shown: f32, v: f32, now: u64) -> Option<Motion> {
+        let range = *self.snaps.get(id)?;
+        let target = if v.abs() >= FLING_START {
+            shown + v / FLING_K
+        } else {
+            shown
+        };
+        if !(target > 0.0 && target < range) {
+            return None;
+        }
+        let edge = if target > range * 0.5 { range } else { 0.0 };
+        Some(Motion::Spring {
+            start: now as f64,
+            edge,
+            x0: shown - edge,
+            v0: v,
+        })
+    }
+
     /// The finger lifted (or the touch was cancelled) after scrolling `id`, moving at `v` points per
     /// ms in offset direction: coast if it is inside its range, bounce back if it is past an end.
     fn release_scroll(&mut self, id: &str, v: f32) {
@@ -661,6 +686,8 @@ impl<A: App> Runtime<A> {
                 x0: shown - edge,
                 v0: v * slope,
             })
+        } else if let Some(m) = self.snap_motion(id, shown, v, now) {
+            Some(m)
         } else if v.abs() >= FLING_START {
             Some(Motion::Fling {
                 start: now as f64,
@@ -711,6 +738,12 @@ impl<A: App> Runtime<A> {
     /// again with the corrected offset, so the one returned is never a frame that is about to change.
     pub fn frame(&mut self) -> Frame<A::Action> {
         self.poll();
+        {
+            // `App::tick`: work due at a time runs before the frame is built.
+            let mut cx = self.cx();
+            self.app.tick(cx.now, &mut cx);
+            self.end_cx(cx);
+        }
         self.poll_native_destroy();
         self.deliver_events();
         let mut passes = 0;
@@ -898,6 +931,7 @@ impl<A: App> Runtime<A> {
         }
         self.busy_until = self.busy_until.max(ui.busy_until);
         self.lists = std::mem::take(&mut ui.lists);
+        self.snaps = std::mem::take(&mut ui.scroll_snaps);
         // A variable-height list that measured rows above its top edge moved its offset to keep the
         // picture still: carry that into everything that remembers an offset.
         for (id, by) in std::mem::take(&mut ui.scroll_shifts) {
@@ -1325,7 +1359,13 @@ impl<A: App> Runtime<A> {
                         .iter()
                         .position(|(_, s)| *s >= size)
                         .unwrap_or(rivals.len());
-                    rivals.insert(at, (Rival::Drag(g.id.clone()), size));
+                    rivals.insert(
+                        at,
+                        (
+                            Rival::Drag(g.id.clone(), g.kinds.contains(Kinds::HORIZONTAL)),
+                            size,
+                        ),
+                    );
                 }
                 let mut tap = frame.hits.into_iter().rev().find(|h| h.rect.contains(x, y));
                 // Touching a coasting or bouncing list stops it, and that touch is not a tap.
@@ -1678,7 +1718,12 @@ impl<A: App> Runtime<A> {
         }
         for rival in &d.rivals {
             match rival {
-                Rival::Drag(id) => return Claim::Drag(id.clone()),
+                // A HORIZONTAL region only claims a mostly horizontal move, so a vertical one reaches the list under it.
+                Rival::Drag(id, horizontal_only) => {
+                    if !*horizontal_only || axis == Axis::Horizontal {
+                        return Claim::Drag(id.clone());
+                    }
+                }
                 Rival::Scroll(id, a)
                     if *a == axis && self.geoms.get(id).is_some_and(|g| g.max > 0.0) =>
                 {
@@ -2624,13 +2669,15 @@ mod tests {
         r.pointer(Phase::Down, 150.0, 400.0);
         r.clock.set(1010);
         r.pointer(Phase::Move, 150.0, 360.0);
-        r.clock.set(1020);
-        r.pointer(Phase::Move, 150.0, 320.0); // 4 pt/ms upward
+        r.clock.set(1040);
+        // 2 pt/ms upward. It coasts v / FLING_K ~= 1000 pt, so it rests inside the 1600 pt range; a faster
+        // release (the old 4 pt/ms) overshoots the end now that FLING_K is the iOS rate (0.002002, was 0.003).
+        r.pointer(Phase::Move, 150.0, 320.0);
         r.pointer(Phase::Up, 150.0, 320.0);
         let at_release = r.scroll_offset("l");
         assert_eq!(at_release, 80.0);
         assert!(r.is_animating());
-        r.clock.set(1120);
+        r.clock.set(1140);
         r.frame();
         let mid = r.scroll_offset("l");
         assert!(mid > at_release + 100.0, "still coasting: {mid}");

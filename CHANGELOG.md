@@ -5,7 +5,14 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 ## Unreleased
 
 ### Added
+- `Kinds::HORIZONTAL`: a drag region (implies `DRAG`) that claims a touch only when its first decisive move is mostly horizontal, so a swipe row inside a vertical list leaves vertical drags to the list. `describe()` lists it as `horizontal`.
+- `Ui::snap_scroll(id, range)`: a scroll area whose release would come to rest strictly inside `(0, range)` settles at 0 or at `range`, whichever half the projected rest point is in (UIKit `targetContentOffset`, e.g. a header that collapses fully or not at all).
+- `App::tick(now, cx)`: runs at the start of every frame with the app clock, for work due at a time (SwiftUI `asyncAfter`). Schedule it in an action with `cx.animate(ms)` so hosts keep drawing until it is due. Default does nothing.
+- `Ui::hscroll_area_bare` and `Ui::scroll_area_padded_bare`: the same areas without the scroll indicator line.
 - `rustcanvas-bevy/` (not published, outside the root workspace): a Bevy 3D scene inside a native slot. `BevyView` widget, `BevyWorld` deterministic headless driver, host surface glue, offscreen verifier, Swift and Kotlin halves, cube example. No change to the `rustcanvas` crate.
+
+### Changed
+- Flings decelerate like UIScrollView's normal rate: `FLING_K` is 0.002002 (`-ln(0.998)` per ms), was 0.003. A fling coasts about 1.5 times as far as before, on every platform.
 
 ## [0.1.2]
 

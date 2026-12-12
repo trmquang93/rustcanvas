@@ -98,8 +98,8 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 
 ## Scrolling
 
-- `ui.scroll_area(id, rect, content_h, |ui, content_rect| ..)`: clips (`PushClip`/`PopClip`), shifts content, clips hits. `ui.list(id, rect, row_h, count, |ui, i, row_rect| ..)` builds visible rows only. `ui.hscroll_area(id, rect, content_w, ..)`; `scroll_area_axis` takes an `Axis`.
-- Runtime owns offsets. Fling = exponential decay on the Rust clock; touching stops it. Past an end: rubber band, spring back; a fling overshoots and settles.
+- `ui.scroll_area(id, rect, content_h, |ui, content_rect| ..)`: clips (`PushClip`/`PopClip`), shifts content, clips hits. `ui.list(id, rect, row_h, count, |ui, i, row_rect| ..)` builds visible rows only. `ui.hscroll_area(id, rect, content_w, ..)`; `scroll_area_axis` takes an `Axis`. `hscroll_area_bare` / `scroll_area_padded_bare` draw no indicator line. `ui.snap_scroll(id, range)` (same frame as the area): a release that would rest inside `(0, range)` settles at 0 or `range`.
+- Runtime owns offsets. Fling = exponential decay on the Rust clock at UIScrollView's normal rate (0.998 per ms); touching stops it. Past an end: rubber band, spring back; a fling overshoots and settles.
 - `UiApp::wheel(x, y, dx, dy)`: points toward the end, clamps, no bounce. Android mouse/touchpad (`PointerEventType.Scroll`), iOS pointer/trackpad.
 - Agents: `describe()["scrolls"]` (axis, offset, max_offset, sizes); `texts`/`actions` only inside the clip. `scroll <area> <offset|top|bottom|by dy>`, `wheel <x> <y> <dx> <dy>`.
 
@@ -112,7 +112,7 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 **Gesture arena** (`rustcanvas/src/runtime.rs`, `Drag`): one sequence, one recognizer.
 0. Long press: a touch on `ui.hit_long(rect, tap, long_action)` or `ui.gesture(id, rect, Kinds::LONG_PRESS)` (innermost), not catching a coasting list. Still in slop at touch-down + 500 ms: claims. Fires once (`hit_long` action or `on_gesture(id, GestureEvent::LongPress{x, y})`), cancels the tap, medium haptic; then `HoldMove` / `HoldEnd`. Leaving the slop first kills it. No timers: `frame()` and every pointer event poll the clock (`Up` polls first).
 1. Tap: within the slop (10 pt; `UiApp::set_density(px_per_pt)` rounds up to whole pixels). Release on the starting widget.
-2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders).
+2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders). `Kinds::HORIZONTAL` is a `DRAG` that claims only a mostly horizontal first move (a swipe row in a vertical list).
 3. No such area: a touch from empty space is the app's swipe (`on_swipe`, on release).
 4. Otherwise decided again every move; an open touch ending on its widget is a tap.
 
