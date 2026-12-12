@@ -177,6 +177,11 @@ pub trait App: Send + Sized + 'static {
         false
     }
 
+    /// Called at the start of every frame with the app clock. For work that is due at a
+    /// time (SwiftUI's `DispatchQueue.main.asyncAfter`): schedule it in an action with `cx.animate(ms)`, so
+    /// hosts keep drawing until it is due, and run it here once `now` has passed.
+    fn tick(&mut self, _now: u64, _cx: &mut Cx) {}
+
     /// Debug aid for screenshots: `-autoplay N` on iOS, `--ei autoplay N` on Android.
     fn autoplay(&mut self, _n: u32, _cx: &mut Cx) {}
 }

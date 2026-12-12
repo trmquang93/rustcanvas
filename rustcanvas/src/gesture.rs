@@ -25,6 +25,9 @@ impl Kinds {
     /// midpoint of both inside the region, and delivers `GestureEvent::Pinch` (scale, rotation, centre).
     /// A second finger while a scroll, a drag or a long press owns the touch is ignored.
     pub const PINCH: Kinds = Kinds(8);
+    /// With `DRAG`: claims the touch only when its first decisive move is mostly horizontal
+    /// (a swipe row inside a vertical list); a vertical move stays with the scroll area underneath. Implies `DRAG`.
+    pub const HORIZONTAL: Kinds = Kinds(16 | 2);
 
     pub fn contains(self, other: Kinds) -> bool {
         self.0 & other.0 == other.0
@@ -44,6 +47,9 @@ impl Kinds {
         }
         if self.contains(Kinds::PINCH) {
             v.push("pinch");
+        }
+        if self.contains(Kinds(16)) {
+            v.push("horizontal");
         }
         v
     }
