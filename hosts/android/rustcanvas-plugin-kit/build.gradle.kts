@@ -9,8 +9,18 @@ android {
     namespace = "io.github.trmquang93.rustcanvas.plugin"
     compileSdk = 36
     defaultConfig { minSdk = 24 }
+    testOptions { unitTests.isReturnDefaultValues = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+}
+
+dependencies {
+    // LifecycleOwner: LifecyclePlugin asks whether the activity is already resumed when it starts.
+    implementation("androidx.lifecycle:lifecycle-common:2.9.4")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.14.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("androidx.lifecycle:lifecycle-runtime:2.9.4")
 }

@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 
 /**
  * The native halves of the built-in plugins (`haptics`, `clipboard`, `a11y`, `open_url`, `share`, `lifecycle`).
@@ -122,7 +124,10 @@ class SharePlugin : RustCanvasPlugin {
     }
 }
 
-/** Events `Foreground` and `Background` (and `Url`, sent by [RustCanvasPluginHost.deepLink]). Nothing to call. */
+/**
+ * Events `Foreground` and `Background` (and `Url`, sent by [RustCanvasPluginHost.deepLink]). Nothing to call.
+ * `Foreground` is also sent once when the plugin starts with the activity already resumed (cold start), like iOS's didBecomeActive.
+ */
 class LifecyclePlugin : RustCanvasPlugin {
     override val ns = "lifecycle"
     private var callbacks: Application.ActivityLifecycleCallbacks? = null
@@ -131,8 +136,8 @@ class LifecyclePlugin : RustCanvasPlugin {
     override fun start(env: RustCanvasEnv) {
         this.env = env
         val cb = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityResumed(a: Activity) { if (a === env.activity) env.ctx.emit("Foreground") }
-            override fun onActivityStopped(a: Activity) { if (a === env.activity) env.ctx.emit("Background") }
+            override fun onActivityResumed(a: Activity) { if (a === env.activity) emit("Foreground") }
+            override fun onActivityStopped(a: Activity) { if (a === env.activity) emit("Background") }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivityStarted(a: Activity) {}
             override fun onActivityPaused(a: Activity) {}
@@ -141,6 +146,15 @@ class LifecyclePlugin : RustCanvasPlugin {
         }
         callbacks = cb
         env.activity.application.registerActivityLifecycleCallbacks(cb)
+        // The host is created when the first frame composes, which is after the activity's first onResume on a cold start:
+        // that Foreground was missed, so send it now. If the activity is not resumed yet, onActivityResumed sends it (never both).
+        val owner = env.activity as? LifecycleOwner
+        if (owner != null && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) emit("Foreground")
+    }
+
+    private fun emit(name: String) {
+        Log.i("RustCanvasPlugin", "lifecycle.$name")
+        env.ctx.emit(name)
     }
 
     override fun call(call: RustCanvasCall) {}
