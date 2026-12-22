@@ -635,6 +635,23 @@ pub fn boundaries(text: &str) -> Vec<usize> {
     b
 }
 
+/// The length of `text` in UTF-16 units, how platform text APIs count.
+pub fn utf16_len(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
+/// The byte offset of UTF-16 offset `at` in `text`: clamped to the end, and never inside a character.
+pub fn byte_of_utf16(text: &str, at: u32) -> usize {
+    let mut units = 0;
+    for (i, c) in text.char_indices() {
+        units += c.len_utf16() as u32;
+        if units > at {
+            return i;
+        }
+    }
+    text.len()
+}
+
 /// The word around byte `idx` of `text`, for a long press: the run of letters and digits (a punctuation
 /// run, a whitespace run) of character clusters that touches `idx`, preferring the cluster that starts
 /// at `idx` and, on whitespace, the word just before it. Empty only for the empty text.

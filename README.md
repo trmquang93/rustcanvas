@@ -124,7 +124,7 @@ apart, and every action an agent can send is the same one a finger can.
 
 ## Run on a device
 
-`host!` generates `UiApp` (`resize`, `pointer`, `touch`, `wheel`, `set_density`, `text_input`, `key`, `wants_keyboard`, `scene`, `images`,
+`host!` generates `UiApp` (`resize`, `pointer`, `touch`, `wheel`, `set_density`, `text_input`, `key`, `editor`, `edit_text`, `set_waker`, `wants_keyboard`, `scene`, `images`,
 `is_animating`, `status`, `back`, `describe`, `perform`, `run_command`, `agent_pump`). The host views in `hosts/` (the `rustcanvas` skill ships the same ones) work with any `rustcanvas` app:
 copy an example crate, point its `Cargo.toml` at `rustcanvas`, build.
 

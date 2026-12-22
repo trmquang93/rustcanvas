@@ -38,8 +38,8 @@ pub use geom::{Edges, Insets, Rect, Stack};
 pub use gesture::{BackDrag, GestureEvent, Kinds, PinchPhase, EDGE_BACK_W};
 pub use native::{NativeInfo, NativeSlot, Touch, Widget};
 pub use nav::Nav;
-pub use plugin::{Haptic, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, Requires};
-pub use runtime::Runtime;
+pub use plugin::{Haptic, Mailbox, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, Requires};
+pub use runtime::{Editor, Runtime};
 pub use select::{Caret, SelOp, SelectableInfo, Selection};
 pub use text::{FontSource, TextEngine};
 pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, PathOpts, SpriteOpts, Target, Ui};
@@ -72,6 +72,8 @@ macro_rules! host {
                 pub animating: bool,
                 /// A text field has focus: show the soft keyboard.
                 pub keyboard: bool,
+                /// Moves when the focused field's text or selection changed: read `UiApp::editor` again.
+                pub editor_rev: u32,
                 /// The Return key to show on that keyboard.
                 pub return_key: HostReturnKey,
                 /// Dark theme: match the system bars.
@@ -81,6 +83,23 @@ macro_rules! host {
                 /// Plugin calls wait for the host: call `UiApp::take_calls` once. Zero on idle frames, so
                 /// the plugin channel costs no extra foreign call.
                 pub calls: u32,
+            }
+
+            /// The focused text field for the platform's input method. Offsets are UTF-16 units, as in `NSString` and
+            /// Java strings; `sel_start == sel_end` is a caret.
+            #[derive(Clone, Debug, PartialEq, Eq, ::uniffi::Record)]
+            pub struct HostEditor {
+                pub field: String,
+                pub text: String,
+                pub sel_start: u32,
+                pub sel_end: u32,
+            }
+
+            /// How a thread of the app wakes the host (`UiApp::set_waker`).
+            #[::uniffi::export(callback_interface)]
+            pub trait HostWaker: Send + Sync {
+                /// Called on any thread: ask the main thread to repaint, do not call `UiApp` from here.
+                fn wake(&self);
             }
 
             /// A plugin call, app to platform (see `rustcanvas::plugin`). `json` holds the arguments; `token` is
@@ -564,6 +583,33 @@ macro_rules! host {
                     })
                 }
 
+                /// The focused field's text and selection, for the keyboard to compose in. None without focus.
+                pub fn editor(&self) -> Option<HostEditor> {
+                    let e = self.rt.lock().unwrap().editor()?;
+                    Some(HostEditor {
+                        sel_start: $crate::text::utf16_len(&e.text[..e.selection.start]),
+                        sel_end: $crate::text::utf16_len(&e.text[..e.selection.end]),
+                        field: e.field,
+                        text: e.text,
+                    })
+                }
+
+                /// The input method edited `edit.field`: its text and selection should now be these. True if anything
+                /// changed; read `editor` afterwards, since the app may have kept something else.
+                pub fn edit_text(&self, edit: HostEditor) -> bool {
+                    let at = |utf16| $crate::text::byte_of_utf16(&edit.text, utf16);
+                    let selection = at(edit.sel_start)..at(edit.sel_end);
+                    self.rt
+                        .lock()
+                        .unwrap()
+                        .edit_text(&edit.field, &edit.text, selection)
+                }
+
+                /// Lets the app's own threads (`Env::mailbox`) ask for a repaint. Call it once, at start.
+                pub fn set_waker(&self, waker: Box<dyn HostWaker>) {
+                    self.rt.lock().unwrap().set_waker(move || waker.wake());
+                }
+
                 /// True while a text field has focus: show the soft keyboard (and forward `text_input` / `key`).
                 pub fn wants_keyboard(&self) -> bool {
                     self.rt.lock().unwrap().wants_keyboard()
@@ -653,6 +699,7 @@ macro_rules! host {
                     HostStatus {
                         animating,
                         keyboard,
+                        editor_rev: rt.editor_rev(),
                         return_key: match rt.return_key() {
                             $crate::ReturnKey::Return => HostReturnKey::Return,
                             $crate::ReturnKey::Done => HostReturnKey::Done,

@@ -23,6 +23,10 @@ struct ContentView: View {
     @State private var keyboard = false
     /// The key where Return is on that keyboard: return, done or search, per field (`App::return_key`).
     @State private var returnKey: HostReturnKey = .return
+    /// The focused field as the keyboard edits it, and the `editorRev` it was last read at.
+    @State private var input = RustCanvasTextModel()
+    @State private var editorRev: UInt32 = 0
+    @State private var waker = Waker()
     /// Height the on-screen keyboard covers (SwiftUI does not count it as a safe-area inset here).
     @State private var keyboardHeight: CGFloat = 0
     /// Rust builds the accessibility tree only while VoiceOver is on.
@@ -81,10 +85,18 @@ struct ContentView: View {
                     sync()
                 }))
                 // Hidden view that owns the keyboard: Rust decides when it is needed.
-                .background(KeyCatcher(active: keyboard, returnKey: returnKey, onText: { if app.textInput(text: $0) { frame += 1 }; sync() }, onKey: { if app.key(key: $0) { frame += 1 }; sync() })
+                .background(KeyCatcher(active: keyboard, returnKey: returnKey, input: input)
                     .frame(width: 1, height: 1).opacity(0.01))
                 .onAppear {
                     plugins.onWake = { frame += 1; sync() }  // plugin events arrived: repaint
+                    waker.onWake = { frame += 1; sync() }  // so did something from one of Rust's own threads
+                    app.setWaker(waker: waker)
+                    input.onEdit = { edited in
+                        if app.editText(edit: HostEditor(edited)) { frame += 1 }
+                        sync()
+                        return app.editor().map(RustCanvasEditor.init)
+                    }
+                    input.onReturn = { if app.key(key: .enter) { frame += 1 }; sync() }
                     app.setDensity(pixelsPerPoint: Float(displayScale))
                     resize(geo.size, outer.safeAreaInsets)
                     sync()
@@ -165,6 +177,10 @@ struct ContentView: View {
         if status.animating != animating { animating = status.animating }  // setting it redraws, and a draw at rest asks again
         if status.keyboard != keyboard { keyboard = status.keyboard }
         if status.returnKey != returnKey { returnKey = status.returnKey }
+        if status.editorRev != editorRev {
+            editorRev = status.editorRev
+            input.adopt(app.editor().map(RustCanvasEditor.init))
+        }
         if status.dark != dark { dark = status.dark }
         plugins.pump(status.calls)  // zero on idle frames: no extra call into Rust
     }
@@ -497,22 +513,18 @@ final class GestureView: UIView {
     }
 }
 
-/// A 1-pt invisible view that is first responder while Rust wants the keyboard. It only forwards:
-/// committed text becomes `text_input`, delete and return become keys. Rust owns the text.
+/// The 1-pt invisible view that is first responder while Rust wants the keyboard (see `RustCanvasTextInputView`).
 struct KeyCatcher: UIViewRepresentable {
     var active: Bool
     var returnKey: HostReturnKey
-    var onText: (String) -> Void
-    var onKey: (HostKey) -> Void
+    var input: RustCanvasTextModel
 
-    func makeUIView(context: Context) -> CatcherView { CatcherView() }
+    func makeUIView(context: Context) -> RustCanvasTextInputView { RustCanvasTextInputView(model: input) }
 
-    func updateUIView(_ view: CatcherView, context: Context) {
-        view.onText = onText
-        view.onKey = onKey
+    func updateUIView(_ view: RustCanvasTextInputView, context: Context) {
         let type: UIReturnKeyType = switch returnKey { case .return: .default; case .done: .done; case .search: .search }
-        if view.returnKey != type {
-            view.returnKey = type
+        if view.returnKeyType != type {
+            view.returnKeyType = type
             if view.isFirstResponder { view.reloadInputViews() }  // the label of the key on a keyboard that is already up
         }
         if active && !view.isFirstResponder {
@@ -523,26 +535,23 @@ struct KeyCatcher: UIViewRepresentable {
     }
 }
 
-final class CatcherView: UIView, UIKeyInput {
-    var onText: (String) -> Void = { _ in }
-    var onKey: (HostKey) -> Void = { _ in }
+/// Rust's own threads (`Env::mailbox`) ask for a repaint through this, from whatever thread they run on.
+final class Waker: HostWaker, @unchecked Sendable {
+    var onWake: () -> Void = {}  // set and called on the main thread only
 
-    override var canBecomeFirstResponder: Bool { true }
+    func wake() { DispatchQueue.main.async { self.onWake() } }
+}
 
-    // UIKeyInput. The keyboard styling is plain: Rust draws the text, so suggestions would be wrong.
-    var hasText: Bool { true }
-    var autocorrectionType: UITextAutocorrectionType { get { .no } set {} }
-    var autocapitalizationType: UITextAutocapitalizationType { get { .sentences } set {} }
-    var spellCheckingType: UITextSpellCheckingType { get { .no } set {} }
-    var returnKey: UIReturnKeyType = .default
-    var returnKeyType: UIReturnKeyType { get { returnKey } set {} }
-    var keyboardType: UIKeyboardType { get { .default } set {} }
-
-    func insertText(_ text: String) {
-        if text == "\n" { onKey(.enter) } else { onText(text) }
+private extension HostEditor {
+    init(_ e: RustCanvasEditor) {
+        self.init(field: e.field, text: e.text, selStart: UInt32(e.selection.location), selEnd: UInt32(e.selection.location + e.selection.length))
     }
+}
 
-    func deleteBackward() { onKey(.backspace) }
+private extension RustCanvasEditor {
+    init(_ e: HostEditor) {
+        self.init(field: e.field, text: e.text, selection: NSRange(location: Int(e.selStart), length: Int(e.selEnd - e.selStart)))
+    }
 }
 
 private extension Color {

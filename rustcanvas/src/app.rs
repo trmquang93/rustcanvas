@@ -2,7 +2,7 @@
 //! hit-testing, agent API, host bindings) is the framework's job.
 use crate::draw::{AtlasAsset, Dir, Edit, ImageAsset, Input};
 use crate::gesture::{BackDrag, GestureEvent};
-use crate::plugin::{PluginCall, PluginEvent, Plugins, Token};
+use crate::plugin::{Mailbox, PluginCall, PluginEvent, Plugins, Token};
 use crate::text::FontSource;
 use crate::ui::Ui;
 use serde_json::Value;
@@ -11,6 +11,9 @@ use serde_json::Value;
 pub struct Env {
     /// Writable folder for settings and saves ("" = keep in memory). Also hosts the agent inbox.
     pub data_dir: String,
+    /// Lets the app's own threads (a socket, a download) send it events: clone it into the thread and `post`.
+    /// Each event reaches `App::on_host` at the next frame, and the host is woken to draw that frame.
+    pub mailbox: Mailbox,
 }
 
 /// Passed to `App::update`: lets an action start an animation.

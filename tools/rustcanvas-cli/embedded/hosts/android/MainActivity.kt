@@ -9,15 +9,9 @@ import android.os.Bundle
 import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
-import android.view.KeyEvent
-import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -75,12 +69,16 @@ import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import kotlin.math.roundToInt
+import io.github.trmquang93.rustcanvas.plugin.RustCanvasEditor
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasPluginHost
 import io.github.trmquang93.rustcanvas.plugin.RustCanvasSlot
+import io.github.trmquang93.rustcanvas.plugin.RustCanvasTextInput
 import uniffi.__CRATE__.A11yLive
 import uniffi.__CRATE__.A11yRole
+import uniffi.__CRATE__.HostEditor
 import uniffi.__CRATE__.HostKey
 import uniffi.__CRATE__.HostReturnKey
+import uniffi.__CRATE__.HostWaker
 import uniffi.__CRATE__.UiApp
 import uniffi.__CRATE__.DrawCmd
 import uniffi.__CRATE__.Insets
@@ -147,6 +145,10 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     // The key where Return is on that keyboard (`App::return_key`).
     var returnKey by remember { mutableStateOf(HostReturnKey.RETURN) }
 
+    // The view the keyboard types into, and the `editorRev` it was last given.
+    val input = remember { arrayOfNulls<RustCanvasTextInput>(1) }
+    val editorRev = remember { uintArrayOf(0u) }
+
     // True while the Rust app can go back: the system back press is then Rust's `back`, not "leave".
     var canGoBack by remember { mutableStateOf(false) }
     BackHandler(enabled = canGoBack) { if (app.back()) frame++ }
@@ -157,6 +159,9 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     // Plugin events arrived: repaint. A deep link the activity was opened with is the lifecycle plugin's `Url`.
     DisposableEffect(Unit) {
         plugins.onWake = { frame++ }
+        // Something from one of Rust's own threads (`Env::mailbox`), on that thread.
+        val main = Handler(Looper.getMainLooper())
+        app.setWaker(object : HostWaker { override fun wake() { main.post { frame++ } } })
         plugins.mountNative()  // the real views of native widgets, above the canvas
         (context as Activity).intent?.data?.let { plugins.deepLink(it) }
         onDispose { plugins.stop() }
@@ -171,6 +176,11 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     LaunchedEffect(Unit) {
         snapshotFlow { frame }.collect {
             val status = app.status() // one JNA call: each one costs ~0.5 ms on a low-end phone
+            // Before the keyboard comes up, so it starts with the field's text.
+            if (status.editorRev != editorRev[0]) input[0]?.let {
+                editorRev[0] = status.editorRev
+                it.adopt(app.editor()?.toKit())
+            }
             if (status.keyboard != keyboard) keyboard = status.keyboard
             if (status.returnKey != returnKey) returnKey = status.returnKey
             if (status.dark != dark) dark = status.dark
@@ -212,12 +222,27 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     AndroidView(
         modifier = Modifier.size(1.dp),
         factory = { ctx ->
-            KeyCatcher(ctx).also {
-                it.onText = { text -> if (app.textInput(text)) frame++ }
-                it.onKey = { key -> if (app.key(key)) frame++ }
+            RustCanvasTextInput(ctx).also {
+                it.onEdit = { e ->
+                    if (app.editText(HostEditor(e.field, e.text, e.selStart.toUInt(), e.selEnd.toUInt()))) frame++
+                    app.editor()?.toKit()
+                }
+                it.onBackspace = {
+                    if (app.key(HostKey.BACKSPACE)) frame++
+                    app.editor()?.toKit()
+                }
+                it.onEnter = { if (app.key(HostKey.ENTER)) frame++ }
+                input[0] = it
             }
         },
-        update = { it.setReturnKey(returnKey); it.setActive(keyboard) },
+        update = {
+            it.setReturnAction(when (returnKey) {
+                HostReturnKey.RETURN -> EditorInfo.IME_ACTION_UNSPECIFIED
+                HostReturnKey.DONE -> EditorInfo.IME_ACTION_DONE
+                HostReturnKey.SEARCH -> EditorInfo.IME_ACTION_SEARCH
+            })
+            it.setActive(keyboard)
+        },
     )
     Canvas(
         Modifier
@@ -311,102 +336,7 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     }
 }
 
-/**
- * A 1-dp invisible view that takes keyboard focus while Rust wants the keyboard. It only forwards:
- * committed or composing text becomes `textInput` (a composing word is replaced as it changes),
- * delete and enter become keys. Rust owns the text.
- */
-class KeyCatcher(context: Context) : View(context) {
-    var onText: (String) -> Unit = {}
-    var onKey: (HostKey) -> Unit = {}
-    private var composing = 0
-    private var action = EditorInfo.IME_ACTION_UNSPECIFIED
-
-    init {
-        isFocusable = true
-        isFocusableInTouchMode = true
-    }
-
-    fun setActive(active: Boolean) {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (active) {
-            if (!hasFocus()) requestFocus()
-            imm.showSoftInput(this, 0)
-        } else {
-            composing = 0
-            imm.hideSoftInputFromWindow(windowToken, 0)
-            clearFocus()
-        }
-    }
-
-    /** The label of the Return key: a change restarts the input so a keyboard that is already up shows it. */
-    fun setReturnKey(key: HostReturnKey) {
-        val next = when (key) {
-            HostReturnKey.RETURN -> EditorInfo.IME_ACTION_UNSPECIFIED
-            HostReturnKey.DONE -> EditorInfo.IME_ACTION_DONE
-            HostReturnKey.SEARCH -> EditorInfo.IME_ACTION_SEARCH
-        }
-        if (next == action) return
-        action = next
-        // Also without focus: after `clearFocus` the input method can still serve this view, and focusing it again
-        // then reuses the old connection, with the old key. A no-op when the view is not served.
-        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(this)
-    }
-
-    override fun onCheckIsTextEditor() = true
-
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        outAttrs.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        composing = 0
-        return object : BaseInputConnection(this, false) {
-            // A composing word is shown live: replace what the last call inserted.
-            private fun replaceComposing(text: CharSequence) {
-                repeat(composing) { onKey(HostKey.BACKSPACE) }
-                composing = 0
-                if (text.isNotEmpty()) onText(text.toString())
-            }
-            override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
-                replaceComposing(text)
-                composing = text.length
-                return true
-            }
-            override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
-                replaceComposing(text)
-                return true
-            }
-            override fun finishComposingText(): Boolean {
-                composing = 0
-                return true
-            }
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                repeat(beforeLength) { onKey(HostKey.BACKSPACE) }
-                composing = 0
-                return true
-            }
-            override fun sendKeyEvent(event: KeyEvent): Boolean {
-                if (event.action == KeyEvent.ACTION_DOWN) handleKey(event)
-                return true
-            }
-            override fun performEditorAction(actionCode: Int): Boolean {
-                onKey(HostKey.ENTER)
-                return true
-            }
-        }
-    }
-
-    private fun handleKey(event: KeyEvent): Boolean = when (event.keyCode) {
-        KeyEvent.KEYCODE_DEL -> { onKey(HostKey.BACKSPACE); true }
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { onKey(HostKey.ENTER); true }
-        else -> {
-            val c = event.unicodeChar
-            if (c != 0 && !event.isCtrlPressed) { onText(String(Character.toChars(c))); true } else false
-        }
-    }
-
-    // Hardware keyboards and `adb shell input` arrive as plain key events.
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = handleKey(event) || super.onKeyDown(keyCode, event)
-}
+private fun HostEditor.toKit() = RustCanvasEditor(field, text, selStart.toInt(), selEnd.toInt())
 
 /** The project's regular and bold faces; the same pair Rust measures with. */
 class HostFonts(val regular: Typeface, val bold: Typeface)

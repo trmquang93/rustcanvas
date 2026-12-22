@@ -19,6 +19,7 @@ use crate::ui::Ui;
 use serde_json::{json, Map, Value};
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// Version of the `Plugin` trait and the envelope. A plugin's own `api()` is separate (its wire format).
 pub const PLUGIN_API: u32 = 1;
@@ -600,8 +601,63 @@ pub struct LogEntry {
     pub dropped: bool,
 }
 
+type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// The way in for the app's own threads (`Env::mailbox`): `post` works from any thread, never waits for a
+/// frame, and wakes the host so the screen is redrawn even when nothing else happens. Cloning is cheap and every
+/// clone posts to the same app.
+#[derive(Clone, Default)]
+pub struct Mailbox(Arc<MailboxInner>);
+
+#[derive(Default)]
+struct MailboxInner {
+    events: Mutex<Vec<PluginEvent>>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Mailbox {
+    /// Sends `event` to `App::on_host` (pick an `ns` no plugin uses). A burst posted before the next frame wakes the host once.
+    pub fn post(&self, event: PluginEvent) {
+        let first = {
+            let mut events = self.0.events.lock().unwrap();
+            events.push(event);
+            events.len() == 1
+        };
+        if first {
+            self.wake();
+        }
+    }
+
+    /// What wakes the host. It runs on the posting thread, so it must only hand over to the host's main thread.
+    pub(crate) fn set_waker(&self, waker: Waker) {
+        *self.0.waker.lock().unwrap() = Some(waker);
+        // Posted before the host was listening.
+        if !self.is_empty() {
+            self.wake();
+        }
+    }
+
+    /// Runs the waker with no lock held: it may call back into the runtime.
+    fn wake(&self) {
+        let waker = self.0.waker.lock().unwrap().clone();
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.events.lock().unwrap().is_empty()
+    }
+
+    fn take(&self) -> Vec<PluginEvent> {
+        std::mem::take(&mut *self.0.events.lock().unwrap())
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) plugins: Plugins,
+    /// Events the app's own threads posted, moved to `inbox` at the next `frame()`.
+    mailbox: Mailbox,
     transport: Transport,
     log: Vec<LogEntry>,
     seq: u64,
@@ -633,6 +689,7 @@ impl Host {
         }
         Host {
             plugins,
+            mailbox: env.mailbox.clone(),
             transport: Transport::Headless,
             log: Vec::new(),
             seq: 0,
@@ -651,7 +708,9 @@ impl Host {
 
     /// The host has work: events wait for the next frame, or (queue transport) calls wait for `take_calls`.
     pub(crate) fn has_events(&self) -> bool {
-        !self.inbox.is_empty() || (self.transport == Transport::Queue && !self.outbox.is_empty())
+        !self.inbox.is_empty()
+            || !self.mailbox.is_empty()
+            || (self.transport == Transport::Queue && !self.outbox.is_empty())
     }
 
     /// The problems that replace the app with the error screen (empty = run the app).
@@ -854,6 +913,8 @@ impl<A: App> Runtime<A> {
     /// Hands the events that arrived since the last frame to the plugins and the app. Events they
     /// cause wait for the next frame (like a real host, where the answer comes later).
     pub(crate) fn deliver_events(&mut self) {
+        let posted = self.host.mailbox.take();
+        self.host.inbox.extend(posted);
         if self.host.inbox.is_empty() {
             return;
         }
@@ -967,6 +1028,12 @@ impl<A: App> Runtime<A> {
     /// Events from the native side (answers and spontaneous ones). They reach the app at the next `frame()`.
     pub fn deliver(&mut self, events: Vec<PluginEvent>) {
         self.host.inbox.extend(events);
+    }
+
+    /// How `Env::mailbox` wakes this host: `wake` runs on whatever thread posted, and must only ask the host's main
+    /// thread to draw a frame (never call the runtime itself). Headless there is none: the next `frame()` picks the events up.
+    pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.host.mailbox.set_waker(Arc::new(wake));
     }
 
     /// The host log, oldest first, redacted by each plugin (what `describe()` and the reflex `host` show).

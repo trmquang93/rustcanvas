@@ -425,6 +425,9 @@ pub struct Runtime<A: App> {
     pub(crate) caret: Option<Caret>,
     /// The caret field's value as the last frame showed it (what a paste reply edits).
     caret_value: String,
+    /// The focused field as the last frame left it, for the host's input method (see `editor`).
+    editor: Option<Editor>,
+    editor_rev: u32,
     /// The clipboard read a field asked for: its token and the field.
     pub(crate) paste_for: Option<(crate::plugin::Token, String)>,
     /// What is wrong with the native slots of the current frame (see `native_overdraw`); shown by
@@ -466,10 +469,38 @@ enum SelDrag {
     Handle { fixed: usize, off: (f32, f32) },
 }
 
+/// The focused text field as a platform input method sees it (`Runtime::editor`). `selection` is in bytes, empty = a caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Editor {
+    pub field: String,
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+/// The one replacement that turns `old` into `new`: bytes `start..end` of `old` become the returned text.
+fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+    let same = |a: &(char, char)| a.0 == a.1;
+    let start: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let tail: usize = old[start..]
+        .chars()
+        .rev()
+        .zip(new[start..].chars().rev())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    (start, old.len() - tail, &new[start..new.len() - tail])
+}
+
 impl<A: App> Runtime<A> {
     pub fn new(data_dir: &str) -> Self {
         let env = Env {
             data_dir: data_dir.to_string(),
+            mailbox: Default::default(),
         };
         Runtime {
             host: Host::new::<A>(&env),
@@ -500,6 +531,8 @@ impl<A: App> Runtime<A> {
             selection: None,
             caret: None,
             caret_value: String::new(),
+            editor: None,
+            editor_rev: 0,
             paste_for: None,
             sel_drag: None,
             sel_cache: None,
@@ -1111,6 +1144,7 @@ impl<A: App> Runtime<A> {
         } else {
             self.caret = None;
         }
+        self.note_editor(&ui.fields);
         if self.selection.is_none() && self.caret.is_none() {
             self.sel_drag = None;
         }
@@ -1187,6 +1221,32 @@ impl<A: App> Runtime<A> {
         c.focus = floor_boundary(&field.value, c.focus);
         c.from = field.view.lines.first().map_or(0, |l| l.start);
         self.caret_value = field.value.clone();
+    }
+
+    /// Remembers what the focused field holds; a change moves `editor_rev`, which is how a host knows to look again.
+    fn note_editor(&mut self, fields: &[FieldInfo]) {
+        let field = self
+            .focus
+            .as_ref()
+            .and_then(|f| fields.iter().find(|x| &x.id == f));
+        let selection = match (field, &self.caret) {
+            (Some(_), Some(c)) => c.range(),
+            (Some(f), None) => f.value.len()..f.value.len(),
+            (None, _) => 0..0,
+        };
+        let same = match (field, &self.editor) {
+            (Some(f), Some(e)) => e.field == f.id && e.text == f.value && e.selection == selection,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.editor = field.map(|f| Editor {
+                field: f.id.clone(),
+                text: f.value.clone(),
+                selection,
+            });
+            self.editor_rev = self.editor_rev.wrapping_add(1);
+        }
     }
 
     /// Live regions: announces each one whose text changed since the last frame (once per change, same
@@ -1922,6 +1982,67 @@ impl<A: App> Runtime<A> {
             Key::Backspace => Input::Backspace,
             Key::Enter => Input::Submit,
         })
+    }
+
+    /// The focused field's value and selection: what a platform input method has to see to compose text in it
+    /// (Telex turns "duocw" into "được" by rewriting what it finds before the caret). None without focus.
+    pub fn editor(&mut self) -> Option<Editor> {
+        self.frame();
+        self.editor.clone()
+    }
+
+    /// Counts changes of `editor()` as of the last frame, so a host asks for the text only when it changed.
+    pub fn editor_rev(&self) -> u32 {
+        self.editor_rev
+    }
+
+    /// The input method edited field `field`: its value should now be `text` with `selection` (bytes) selected. The
+    /// app gets the one replacement that leads there (`App::on_edit` with `caret_editing`; else `on_input`:
+    /// backspaces, then the new tail), so composing rewrites only what changed. Control characters in the new part are
+    /// dropped, as in `text_input`. False, changing nothing, if `field` lost the focus or nothing differs. The app has
+    /// the last word on its text: read `editor()` afterwards.
+    pub fn edit_text(&mut self, field: &str, text: &str, selection: Range<usize>) -> bool {
+        if self.focus.as_deref() != Some(field) {
+            return false;
+        }
+        let Some(old) = self.field_view(field).map(|f| f.value) else {
+            return false;
+        };
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+        let (start, end, insert) = replacement(&old, text);
+        if !A::caret_editing() {
+            let tail = clean(&text[start..]);
+            let mut did = false;
+            for _ in old[start..].chars() {
+                did |= self.input(Input::Backspace);
+            }
+            return did | (!tail.is_empty() && self.input(Input::Text(tail)));
+        }
+        let mut did = false;
+        if start < end || !insert.is_empty() {
+            let edit = Edit {
+                range: start..end,
+                text: clean(insert),
+            };
+            if edit.range.is_empty() && edit.text.is_empty() {
+                return false;
+            }
+            did = self.apply_edit(field, edit, old.len());
+        }
+        // The selection counts in `text`, so it only means something if the app now holds just that.
+        if let Some((info, caret)) = self.caret_state().filter(|(info, _)| info.value == text) {
+            let (anchor, focus) = (
+                floor_boundary(&info.value, selection.start),
+                floor_boundary(&info.value, selection.end),
+            );
+            if caret.range() != (anchor..focus) {
+                if let Some(c) = self.caret.as_mut() {
+                    (c.anchor, c.focus, c.menu) = (anchor, focus, false);
+                }
+                did = true;
+            }
+        }
+        did
     }
 
     fn input(&mut self, input: Input) -> bool {

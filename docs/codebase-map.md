@@ -54,6 +54,8 @@ Three sizes = portrait, small, landscape.
 | finger word select, handles | `rustcanvas/tests/selection_gestures.rs`; `word_at_*` in `text.rs` |
 | selectable text, highlight = pixels, Copy | `rustcanvas/tests/selectable.rs`; `wrap_ranges_*`, `a_range_is_drawn_*`, `boundaries_*` in `text.rs` |
 | field caret, Cut / Copy / Paste | `rustcanvas/tests/field_caret.rs` |
+| keyboard composing in a field (Telex) | `rustcanvas/tests/input_method.rs`; kits: `TextInputTests.swift`, `TextInputTest.kt` |
+| events from an app's own thread wake the host | `rustcanvas/tests/mailbox.rs` |
 | variable-height lists | `rustcanvas/tests/var_list.rs`; `ui.rs` |
 | renderer pixels, sprites, lines, paths | `rustcanvas/src/render.rs` (`sprite_*`, `line_*`, `path_*`) |
 | sprites, lines in the scene, atlas | `ui.rs` (`sprite_*`, `rotated_sprite_*`), `agent.rs` (`visible_*`), `draw.rs` (`atlas_frames_*`); `examples/sprites/tests/flows.rs` |

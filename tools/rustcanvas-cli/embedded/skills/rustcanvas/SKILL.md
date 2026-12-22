@@ -28,7 +28,7 @@ Five required items, the rest have defaults:
 | Method | Job |
 |---|---|
 | `type Action` | everything a user can do (`Clone + PartialEq + Send`); carry data: `Toggle(u32)` |
-| `new(&Env) -> Self` | initial state; `env.data_dir` is a writable folder ("" = memory) |
+| `new(&Env) -> Self` | initial state; `env.data_dir` is a writable folder ("" = memory); `env.mailbox.post(event)` from the app's own thread reaches `on_host` and repaints |
 | `view(&self, &mut Ui<Action>)` | draw the whole screen, every frame: cheap, no side effects |
 | `update(&mut self, Action, &mut Cx)` | change state; `cx.animate(ms)` starts an animation, `cx.now` is the clock |
 | `action_id(&Action) -> String` | stable string id (the agent/test API) |

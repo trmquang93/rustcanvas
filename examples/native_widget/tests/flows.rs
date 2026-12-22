@@ -199,6 +199,7 @@ fn idle_frames_never_call_into_rust_beyond_the_one_status() {
             HostStatus {
                 animating: false,
                 keyboard: false,
+                editor_rev: 0,
                 return_key: HostReturnKey::Return,
                 dark: false,
                 back: false,
