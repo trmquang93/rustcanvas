@@ -59,6 +59,10 @@ struct ContentView: View {
                         let cmds = app.scene()
                         place(natives: cmds)  // the real views of native widgets move with this very frame
                         draw(cmds, in: ctx)
+                        // `view()` declares its animation (`animate_until`) only while it is drawn, after the change that
+                        // caused this draw was already asked about. While at rest, ask again once the draw is done: tied to
+                        // the draw itself, not to a delay, so a slow or stalled main thread cannot slip in between.
+                        if !animating { DispatchQueue.main.async { sync() } }
                     }
                     .onChange(of: timeline.date) { sync() }
                 }
@@ -156,16 +160,9 @@ struct ContentView: View {
     }
 
     /// Re-reads what Rust wants from the host: more frames, the keyboard.
-    private func sync(drawn: Bool = false) {
+    private func sync() {
         let status = app.status()
-        if !status.animating && !drawn {
-            // `view()` can declare its animation (`animate_until`) only while it is drawn, and this read can come before the
-            // draw: after a tap, or after a gap (the app was in the background) in which the last horizon ran out. Paint once
-            // more and ask again, else an app that always moves stands still until the next touch.
-            if animating { frame += 1 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sync(drawn: true) }
-        }
-        animating = status.animating
+        if status.animating != animating { animating = status.animating }  // setting it redraws, and a draw at rest asks again
         if status.keyboard != keyboard { keyboard = status.keyboard }
         if status.returnKey != returnKey { returnKey = status.returnKey }
         if status.dark != dark { dark = status.dark }

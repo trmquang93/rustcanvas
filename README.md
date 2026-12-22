@@ -107,7 +107,7 @@ apart, and every action an agent can send is the same one a finger can.
   with a real view above the canvas (see [Native widgets](docs/reference.md#native-widgets)). Rust still decides where it goes, and draws a placeholder there.
   Wrapping is done in Rust from shaped glyph metrics of the project's font (approximate without one), so hosts never measure.
 - **Immediate mode.** `view()` rebuilds the frame; a widget draws and registers its hit region in one call, so what is drawn and what is tappable cannot disagree.
-- **Rust owns time.** `Cx::animate(ms)` / `Ui::animate_until`; hosts loop frames only while `is_animating()`. Agents' `describe`/`perform` fast-forward the clock, so tests never sleep.
+- **Rust owns time.** `Cx::animate(ms)` / `Ui::animate_until`; hosts loop frames only while `is_animating()`, which stays true until the declared time has been painted. Agents' `describe`/`perform` fast-forward the clock, so tests never sleep.
 - **Actions are the API.** Every action has a stable string id; `describe()` lists only actions that are really on screen. This is the agent interface, and humans use the same actions with their fingers.
 
 ## What is in this repo

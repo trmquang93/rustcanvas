@@ -10,7 +10,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - `Runtime::screenshot_now(scale)` (feature `render`): a picture of this very moment. `screenshot` first skips 10 s so that animations are over, which a real-time app cannot use (its game runs on).
 
 ### Fixed
-- Hosts: an animation that `view()` declares while it is drawn (`animate_until`) starts by itself and survives a gap. The hosts read the status before that draw, so an app that always moves stood still from its first frame (Android), or after a stall longer than its horizon, e.g. the background (both), until the next touch.
+- Hosts: an animation that `view()` declares while it is drawn (`animate_until`) starts by itself and survives a stalled main thread, whatever its horizon. The hosts read the status before that draw, so an app that always moves stood still until the next touch: from its first frame (Android), or after a stall longer than its horizon (both). Two parts: the status the hosts ask (`UiApp::status` / `is_animating`, `Runtime::wants_frame`) stays true until a frame has been built at or after the declared time, whatever the clock says, and a host at rest asks again after each draw instead of after a delay. `Runtime::is_animating` (tests, agents) is unchanged. Copy the hosts from this release.
 - iOS plugin kit: a widget whose view already has a size (an ad banner) fills its slot instead of keeping that size as an offset.
 - A button drawn on top of a `Kinds::GRAB` region keeps its touch. The region claimed every touch-down inside it, so a full-screen drawing surface made every button over it dead. A `GRAB` region still wins over widgets drawn before it.
 

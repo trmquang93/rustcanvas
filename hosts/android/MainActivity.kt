@@ -162,6 +162,9 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
         onDispose { plugins.stop() }
     }
 
+    // Set while the loop below has another frame coming; a draw made at rest asks Rust again (see the Canvas).
+    val ticking = remember { booleanArrayOf(false) }
+
     // While Rust animates, ask for a frame, repaint, and ask again; it stops by itself.
     // `frame` is read inside snapshotFlow, not in composition: a new frame only repaints the canvas
     // instead of recomposing the whole view and restarting an effect every frame.
@@ -173,18 +176,8 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
             if (status.dark != dark) dark = status.dark
             if (status.back != canGoBack) canGoBack = status.back
             plugins.pump(status.calls) // zero on idle frames: no extra call into Rust
-            var animating = status.animating
-            if (!animating) {
-                // `view()` can declare its animation (`animate_until`) only while it is drawn, and the draw of this change
-                // comes after this read: let it finish and ask once more. Without this an app that moves from its first frame
-                // stands still until the first touch.
-                withFrameNanos { }
-                withFrameNanos { }
-                val drawn = app.status()
-                plugins.pump(drawn.calls)
-                animating = drawn.animating
-            }
-            if (animating) {
+            ticking[0] = status.animating
+            if (status.animating) {
                 withFrameNanos { }
                 frame++
             }
@@ -285,6 +278,14 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
             } else draw(cmd, d, images, textPaint, fonts, natives)
         }
         plugins.place(natives, d)  // the views move with this very frame
+        // `view()` declares its animation (`animate_until`) only while it is drawn, after the change that caused this draw
+        // was already asked about. While at rest, ask again once the draw is done: tied to the draw itself, not to a count
+        // of frames, so a slow first paint or a stalled main thread cannot slip in between.
+        if (!ticking[0]) view.post {
+            val status = app.status()
+            plugins.pump(status.calls)
+            if (status.animating) frame++
+        }
     }
     // TalkBack: Rust's accessibility nodes as invisible semantic boxes over the canvas (Rust works in dp).
     // `--ez rustCanvasA11y true` forces it for screenshots and dumps (debug aid).

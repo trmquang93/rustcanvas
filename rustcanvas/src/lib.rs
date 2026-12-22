@@ -642,13 +642,13 @@ macro_rules! host {
 
                 /// True while something moves: keep requesting frames until it turns false.
                 pub fn is_animating(&self) -> bool {
-                    self.rt.lock().unwrap().is_animating()
+                    self.rt.lock().unwrap().wants_frame()
                 }
 
                 /// `is_animating`, `wants_keyboard`, `is_dark` and "can go back" in one call.
                 pub fn status(&self) -> HostStatus {
                     let mut rt = self.rt.lock().unwrap();
-                    let animating = rt.is_animating();
+                    let animating = rt.wants_frame();
                     let keyboard = rt.wants_keyboard();
                     HostStatus {
                         animating,

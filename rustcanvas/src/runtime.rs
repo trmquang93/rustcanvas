@@ -379,6 +379,8 @@ pub struct Runtime<A: App> {
     pub(crate) keyboard: f32,
     pub clock: Clock,
     pub(crate) busy_until: u64,
+    /// The time of the last frame built: a horizon beyond it has not been painted through yet.
+    drawn_at: u64,
     drag: Option<Drag<A::Action>>,
     /// Touch id of the finger `drag` follows (`touch`; `pointer` is id 0).
     primary: Option<u32>,
@@ -479,6 +481,7 @@ impl<A: App> Runtime<A> {
             keyboard: 0.0,
             clock: Clock::default(),
             busy_until: 0,
+            drawn_at: 0,
             drag: None,
             primary: None,
             pinch: None,
@@ -562,9 +565,17 @@ impl<A: App> Runtime<A> {
         self.clock.now()
     }
 
-    /// True while something is moving: the host keeps requesting frames until this is false.
+    /// True while something is moving on the app clock (what tests and agents ask).
     pub fn is_animating(&self) -> bool {
         self.now() < self.busy_until || self.host.has_events()
+    }
+
+    /// What a host asks: true until a frame has been built at or after the declared horizon, whatever the clock says.
+    /// A host that stalls (a busy main thread, a slow first paint, a stop in a debugger) longer than the horizon still
+    /// draws the next frame, where an app that declares it again keeps moving and one that does not shows its end state.
+    /// Asking `is_animating` there would answer "no" and the host would stop for good.
+    pub fn wants_frame(&self) -> bool {
+        self.drawn_at < self.busy_until || self.host.has_events()
     }
 
     /// Fast-forwards every animation (agents and tests; results are always the settled state).
@@ -983,6 +994,7 @@ impl<A: App> Runtime<A> {
 
     fn build_frame(&mut self) -> (Frame<A::Action>, bool) {
         let now = self.now();
+        self.drawn_at = now;
         let pressed = self.pressed();
         let mut ui = Ui::new(
             self.width,
@@ -2602,6 +2614,49 @@ mod tests {
         assert!(r.is_animating());
         r.clock.skip(2);
         assert!(!r.is_animating());
+    }
+
+    /// Declares its next frame from `view`, with a horizon far shorter than a stall of the main thread.
+    struct Mover;
+
+    impl App for Mover {
+        type Action = u32;
+        fn new(_: &Env) -> Self {
+            Mover
+        }
+        fn view(&self, ui: &mut Ui<u32>) {
+            ui.animate_until(ui.now + 40);
+        }
+        fn update(&mut self, _: u32, _: &mut Cx) {}
+        fn action_id(a: &u32) -> String {
+            a.to_string()
+        }
+        fn parse_action(id: &str) -> Option<u32> {
+            id.parse().ok()
+        }
+    }
+
+    #[test]
+    fn a_host_that_stalls_past_the_horizon_still_owes_the_app_a_frame() {
+        let mut r = Runtime::<Mover>::new("");
+        r.resize(300.0, 600.0, Insets::default());
+        r.clock.set(1000);
+        r.frame();
+        for stall in [0, 41, 150, 3_000, 600_000] {
+            r.clock.skip(stall);
+            assert!(r.wants_frame(), "stalled {stall} ms: asked before the draw");
+            r.frame();
+            assert!(r.wants_frame(), "stalled {stall} ms: asked after the draw");
+        }
+        // A tween that ran out unseen still gets its end state painted, then the host may sleep.
+        let mut r = rt();
+        r.frame();
+        r.dispatch(1);
+        r.clock.skip(5_000);
+        assert!(!r.is_animating(), "on the app clock it is over");
+        assert!(r.wants_frame(), "but its end was never painted");
+        r.frame();
+        assert!(!r.wants_frame());
     }
 
     #[test]
