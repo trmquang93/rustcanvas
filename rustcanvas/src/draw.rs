@@ -74,6 +74,16 @@ pub enum DrawCmd {
         width: f32,
         color: Argb,
     },
+    /// A polygon or a polyline through `points`: the inside is filled with `fill` (non-zero winding, always as if closed),
+    /// then the outline is stroked `width` points thick with `stroke`, round joins and round caps, centered on
+    /// the points. `closed` strokes the edge from the last point back to the first. Alpha 0 = no fill / no stroke.
+    Path {
+        points: Vec<[f32; 2]>,
+        closed: bool,
+        fill: Argb,
+        stroke: Argb,
+        width: f32,
+    },
     /// Everything until the matching `PopClip` is painted only inside this rect. Nests (intersects).
     PushClip {
         x: f32,
@@ -148,6 +158,30 @@ impl DrawCmd {
                     y0,
                     x1.max(*x2) + r - x0,
                     y1.max(*y2) + r - y0,
+                ))
+            }
+            DrawCmd::Path {
+                points,
+                stroke,
+                width,
+                ..
+            } => {
+                let r = if stroke >> 24 == 0 {
+                    0.0
+                } else {
+                    width.max(0.0) / 2.0
+                };
+                let [x, y] = *points.first()?;
+                let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
+                for [x, y] in points {
+                    (x0, y0) = (x0.min(*x), y0.min(*y));
+                    (x1, y1) = (x1.max(*x), y1.max(*y));
+                }
+                Some(Rect::new(
+                    x0 - r,
+                    y0 - r,
+                    x1 - x0 + 2.0 * r,
+                    y1 - y0 + 2.0 * r,
                 ))
             }
             DrawCmd::PushClip { .. } | DrawCmd::PopClip => None,

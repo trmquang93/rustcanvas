@@ -14,7 +14,7 @@ use crate::text::{FontSource, TextEngine};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::{
-    FillRule, FilterQuality, IntRect, LineCap, Mask, Paint, PathBuilder, Pattern, Pixmap,
+    FillRule, FilterQuality, IntRect, LineCap, LineJoin, Mask, Paint, PathBuilder, Pattern, Pixmap,
     PixmapPaint, Rect as SkRect, SpreadMode, Stroke, Transform,
 };
 
@@ -357,6 +357,13 @@ impl Canvas {
                     );
                 }
             }
+            DrawCmd::Path {
+                points,
+                closed,
+                fill,
+                stroke,
+                width,
+            } => self.path(points, *closed, *fill, *stroke, *width),
             DrawCmd::Text {
                 text,
                 x,
@@ -378,6 +385,49 @@ impl Canvas {
                 *c,
                 *align,
             ),
+        }
+    }
+
+    /// `DrawCmd::Path`: fill, then stroke with round joins and caps.
+    fn path(&mut self, points: &[[f32; 2]], closed: bool, fill: Argb, stroke: Argb, width: f32) {
+        let Some(([x, y], rest)) = points.split_first() else {
+            return;
+        };
+        let s = self.scale;
+        let mut pb = PathBuilder::new();
+        pb.move_to(x * s, y * s);
+        for [x, y] in rest {
+            pb.line_to(x * s, y * s);
+        }
+        if closed {
+            pb.close();
+        }
+        let Some(path) = pb.finish() else { return };
+        let clip = self.clips.last().and_then(|m| m.as_ref());
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        if fill >> 24 != 0 {
+            paint.set_color(color(fill));
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                clip,
+            );
+        }
+        if stroke >> 24 != 0 && width > 0.0 {
+            paint.set_color(color(stroke));
+            let st = Stroke {
+                width: width * s,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            self.pixmap
+                .stroke_path(&path, &paint, &st, Transform::identity(), clip);
         }
     }
 
@@ -694,6 +744,12 @@ impl<A: App> Runtime<A> {
     /// Renders the settled current frame at `scale` pixels per point (2.0 is a typical phone).
     pub fn screenshot(&mut self, scale: f32) -> Result<Image, String> {
         self.settle();
+        self.screenshot_now(scale)
+    }
+
+    /// Like `screenshot`, but of this very moment: the clock is not moved, so an animation is caught in the middle and
+    /// a real-time app (a game that steps in `App::tick`) does not run on.
+    pub fn screenshot_now(&mut self, scale: f32) -> Result<Image, String> {
         let frame = self.frame();
         // The engine layout measured with; apps without a font fall back to the project's folder (or say so).
         let fonts = if self.text.source().is_some() {
@@ -1422,6 +1478,55 @@ mod tests {
             (6, 43, 6, 13),
             "ink spans the caps: 10-4 .. 40+4"
         );
+    }
+
+    #[test]
+    fn path_fills_the_inside_strokes_the_outline_and_does_not_darken_at_joints() {
+        const HALF: Argb = 0x80FF_0000;
+        let path = |points: &[[f32; 2]], closed, fill, stroke, width| DrawCmd::Path {
+            points: points.to_vec(),
+            closed,
+            fill,
+            stroke,
+            width,
+        };
+        // an L: concave, so a convex fill or a bounding box would paint the notch
+        let l = [
+            [10.0, 10.0],
+            [50.0, 10.0],
+            [50.0, 30.0],
+            [30.0, 30.0],
+            [30.0, 50.0],
+            [10.0, 50.0],
+        ];
+        let img = render1(&[path(&l, true, RED, 0, 6.0)], &[], 60.0, 60.0, 1.0);
+        assert_eq!(img.pixel(20, 20), RED_PX, "inside");
+        assert_eq!(img.pixel(42, 42), WHITE, "the notch stays empty");
+        assert_eq!(img.pixel(8, 20), WHITE, "no stroke with alpha 0");
+        let open = render1(&[path(&l, false, 0, RED, 6.0)], &[], 60.0, 60.0, 1.0);
+        assert_eq!(open.pixel(30, 10), RED_PX, "on the outline");
+        assert_eq!(open.pixel(20, 20), WHITE, "no fill with alpha 0");
+        assert_eq!(
+            open.pixel(10, 30),
+            WHITE,
+            "an open path leaves the last edge out"
+        );
+        let closed = render1(&[path(&l, true, 0, RED, 10.0)], &[], 60.0, 60.0, 1.0);
+        assert_eq!(closed.pixel(10, 30), RED_PX, "a closed one strokes it");
+        assert_eq!(
+            closed.pixel(5, 5),
+            WHITE,
+            "round joins have no miter corner"
+        );
+        // one translucent stroke: the joint is as light as the middle of a segment
+        let bent = [[10.0, 30.0], [30.0, 30.0], [50.0, 30.0]];
+        let t = render1(&[path(&bent, false, 0, HALF, 10.0)], &[], 60.0, 60.0, 1.0);
+        assert_eq!(t.pixel(30, 30), t.pixel(20, 30));
+        assert_ne!(t.pixel(20, 30), WHITE);
+        // the renderer's scale multiplies points and width
+        let big = render1(&[path(&bent, false, 0, RED, 10.0)], &[], 60.0, 60.0, 2.0);
+        assert_eq!(big.pixel(60, 52), RED_PX);
+        assert_eq!(big.pixel(60, 48), WHITE);
     }
 
     #[test]

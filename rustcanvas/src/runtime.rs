@@ -159,7 +159,8 @@ enum Rival {
 ///    (vertical on a tie). The innermost recognizer under the touch that can move that way claims
 ///    the sequence: a scroll area that scrolls on that axis and has room to move, or a `DRAG`
 ///    gesture region (any axis; it is innermost against a scroll area when its rect is smaller, a
-///    tie goes to the region). A `GRAB` region claims at touch-down instead, before any of this. The tap is cancelled (no press look, no tap on
+///    tie goes to the region). A `GRAB` region claims at touch-down instead, before any of this, unless a widget
+///    drawn after it (on top of it) is under the finger: that touch belongs to the widget. The tap is cancelled (no press look, no tap on
 ///    release) and the area keeps the sequence, locked to its axis, even if the finger turns.
 /// 3. If no area scrolls that way and the touch began on empty space of an app that handles swipes,
 ///    the **swipe** claims it.
@@ -1421,10 +1422,22 @@ impl<A: App> Runtime<A> {
                     (None, Some(g)) => Some(LongWhat::Region(g.id.clone())),
                     (None, None) => None,
                 };
+                // A widget drawn on top of a `GRAB` region (a button over a drawing surface) keeps its touch.
+                let on_top = frame
+                    .hits
+                    .iter()
+                    .filter(|h| h.rect.contains(x, y))
+                    .map(|h| h.order)
+                    .max();
+                let covered = |g: &GestureInfo| {
+                    g.kinds.contains(Kinds::GRAB) && on_top.is_some_and(|o| o > g.order)
+                };
                 let grab = frame
                     .gestures
                     .iter()
-                    .filter(|g| g.kinds.contains(Kinds::GRAB) && g.rect.contains(x, y))
+                    .filter(|g| {
+                        g.kinds.contains(Kinds::GRAB) && g.rect.contains(x, y) && !covered(g)
+                    })
                     .max_by_key(|g| g.order)
                     .map(|g| g.id.clone());
                 // Scroll areas and `DRAG` regions under the finger, innermost first. A scroll area is
@@ -1439,7 +1452,9 @@ impl<A: App> Runtime<A> {
                 let mut regions: Vec<&GestureInfo> = frame
                     .gestures
                     .iter()
-                    .filter(|g| g.kinds.contains(Kinds::DRAG) && g.rect.contains(x, y))
+                    .filter(|g| {
+                        g.kinds.contains(Kinds::DRAG) && g.rect.contains(x, y) && !covered(g)
+                    })
                     .collect();
                 regions.sort_by_key(|g| std::cmp::Reverse(g.order));
                 for g in regions {
@@ -3564,6 +3579,59 @@ mod tests {
             r.app.events.last(),
             Some((_, GestureEvent::DragEnd { .. }))
         ));
+    }
+
+    /// A drawing surface (GRAB, the whole screen) with a button on it, and a button that lies under the surface.
+    struct Paper(Vec<String>);
+
+    impl App for Paper {
+        type Action = u32;
+        fn new(_: &Env) -> Self {
+            Paper(vec![])
+        }
+        fn view(&self, ui: &mut Ui<u32>) {
+            ui.hit(Rect::new(0.0, 0.0, 50.0, 50.0), 1);
+            ui.gesture("paper", ui.viewport, Kinds::GRAB);
+            ui.hit(Rect::new(100.0, 100.0, 50.0, 50.0), 2);
+        }
+        fn update(&mut self, a: u32, _: &mut Cx) {
+            self.0.push(format!("tap {a}"));
+        }
+        fn on_gesture(&mut self, _: &str, e: GestureEvent, _: &mut Cx) -> bool {
+            self.0.push(match e {
+                GestureEvent::DragStart { .. } => "start".into(),
+                GestureEvent::DragEnd { .. } => "end".into(),
+                _ => return true,
+            });
+            true
+        }
+        fn action_id(a: &u32) -> String {
+            format!("A:{a}")
+        }
+        fn parse_action(id: &str) -> Option<u32> {
+            id.strip_prefix("A:")?.parse().ok()
+        }
+    }
+
+    #[test]
+    fn a_button_on_top_of_a_grab_region_keeps_its_touch() {
+        let mut r = Runtime::<Paper>::new("");
+        r.resize(300.0, 600.0, Insets::default());
+        r.pointer(Phase::Down, 125.0, 125.0);
+        r.pointer(Phase::Up, 125.0, 125.0);
+        assert_eq!(r.app.0, ["tap 2"]);
+        r.app.0.clear();
+        // sliding off the button is no stroke either
+        r.pointer(Phase::Down, 125.0, 125.0);
+        r.pointer(Phase::Move, 200.0, 300.0);
+        r.pointer(Phase::Up, 200.0, 300.0);
+        assert!(r.app.0.is_empty(), "{:?}", r.app.0);
+        // beside it, and over a button that was drawn before the region, the region grabs
+        for (x, y) in [(200.0, 300.0), (25.0, 25.0)] {
+            r.pointer(Phase::Down, x, y);
+            r.pointer(Phase::Up, x, y);
+        }
+        assert_eq!(r.app.0, ["start", "end", "start", "end"]);
     }
 
     #[test]

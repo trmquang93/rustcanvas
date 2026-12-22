@@ -18,7 +18,7 @@
 `screenshot <out.png> [scale]`: PNG of the settled frame (default 2 px per point; size from `--size`). `tiny-skia` + `fontdue`, drawing the glyphs the [text](#text) engine shaped.
 
 - Font: RustCanvas embeds none. Use `<app crate>/assets/fonts/*.ttf|otf` (a `*Bold*` file is bold; one file serves both; examples ship Inter, SIL OFL), `--fonts DIR`, or `RUSTCANVAS_FONTS`.
-- Code: `rustcanvas/src/render.rs`, cargo feature `render`. On in reflex binaries; device builds use `--no-default-features`. Tests: `Runtime::screenshot(scale)`.
+- Code: `rustcanvas/src/render.rs`, cargo feature `render`. On in reflex binaries; device builds use `--no-default-features`. Tests: `Runtime::screenshot(scale)`; `Runtime::screenshot_now(scale)` keeps the clock where it is (a real-time app).
 - Matches hosts: shapes, clips, images, wrapping, alignment. Differs: glyph pixels; missing symbols show as a stand-in. Never compare text pixels with a device.
 
 ## Plugins
@@ -115,7 +115,7 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 **Gesture arena** (`rustcanvas/src/runtime.rs`, `Drag`): one sequence, one recognizer.
 0. Long press: a touch on `ui.hit_long(rect, tap, long_action)` or `ui.gesture(id, rect, Kinds::LONG_PRESS)` (innermost), not catching a coasting list. Still in slop at touch-down + 500 ms: claims. Fires once (`hit_long` action or `on_gesture(id, GestureEvent::LongPress{x, y})`), cancels the tap, medium haptic; then `HoldMove` / `HoldEnd`. Leaving the slop first kills it. No timers: `frame()` and every pointer event poll the clock (`Up` polls first).
 1. Tap: within the slop (10 pt; `UiApp::set_density(px_per_pt)` rounds up to whole pixels). Release on the starting widget.
-2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders). `Kinds::HORIZONTAL` is a `DRAG` that claims only a mostly horizontal first move (a swipe row in a vertical list).
+2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders, a drawing surface), except where a widget drawn after it lies on top. `Kinds::HORIZONTAL` is a `DRAG` that claims only a mostly horizontal first move (a swipe row in a vertical list).
 3. No such area: a touch from empty space is the app's swipe (`on_swipe`, on release).
 4. Otherwise decided again every move; an open touch ending on its widget is a tap.
 

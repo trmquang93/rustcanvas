@@ -58,6 +58,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -172,7 +173,18 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
             if (status.dark != dark) dark = status.dark
             if (status.back != canGoBack) canGoBack = status.back
             plugins.pump(status.calls) // zero on idle frames: no extra call into Rust
-            if (status.animating) {
+            var animating = status.animating
+            if (!animating) {
+                // `view()` can declare its animation (`animate_until`) only while it is drawn, and the draw of this change
+                // comes after this read: let it finish and ask once more. Without this an app that moves from its first frame
+                // stands still until the first touch.
+                withFrameNanos { }
+                withFrameNanos { }
+                val drawn = app.status()
+                plugins.pump(drawn.calls)
+                animating = drawn.animating
+            }
+            if (animating) {
                 withFrameNanos { }
                 frame++
             }
@@ -236,7 +248,12 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
                                 !c.pressed && c.previousPressed -> PointerPhase.UP
                                 else -> continue
                             }
-                            if (app.touch((c.id.value and 0x7fffffff).toUInt(), phase, c.position.x / d, c.position.y / d)) frame++
+                            val id = (c.id.value and 0x7fffffff).toUInt()
+                            // Every sample the panel took since the last event, so a fast stroke stays a curve.
+                            if (phase == PointerPhase.MOVE) for (h in c.historical) {
+                                if (app.touch(id, phase, h.position.x / d, h.position.y / d)) frame++
+                            }
+                            if (app.touch(id, phase, c.position.x / d, c.position.y / d)) frame++
                             c.consume()
                         }
                     }
@@ -474,6 +491,19 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
             strokeWidth = cmd.width * d,
             cap = StrokeCap.Round,
         )
+        is DrawCmd.Path -> {
+            val path = Path()
+            for (i in 0 until cmd.points.size - 1 step 2) {
+                val x = cmd.points[i] * d
+                val y = cmd.points[i + 1] * d
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            if (cmd.closed) path.close()
+            if (cmd.fill shr 24 != 0u) drawPath(path, Color(cmd.fill.toLong() and 0xFFFFFFFFL))
+            if (cmd.stroke shr 24 != 0u && cmd.width > 0f) {
+                drawPath(path, Color(cmd.stroke.toLong() and 0xFFFFFFFFL), style = Stroke(cmd.width * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
         is DrawCmd.Text -> drawIntoCanvas { canvas ->
             paint.apply {
                 color = cmd.color.toInt()
@@ -505,6 +535,12 @@ private fun bounds(cmd: DrawCmd, d: Float): Rect? = when (cmd) {
     is DrawCmd.Image -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
     is DrawCmd.Sprite -> { val m = maxOf(cmd.w, cmd.h); Rect((cmd.x - m) * d, (cmd.y - m) * d, (cmd.x + cmd.w + m) * d, (cmd.y + cmd.h + m) * d) }
     is DrawCmd.Line -> { val r = cmd.width / 2; Rect((minOf(cmd.x1, cmd.x2) - r) * d, (minOf(cmd.y1, cmd.y2) - r) * d, (maxOf(cmd.x1, cmd.x2) + r) * d, (maxOf(cmd.y1, cmd.y2) + r) * d) }
+    is DrawCmd.Path -> {
+        val r = cmd.width / 2
+        val xs = cmd.points.filterIndexed { i, _ -> i % 2 == 0 }
+        val ys = cmd.points.filterIndexed { i, _ -> i % 2 == 1 }
+        if (ys.isEmpty()) null else Rect((xs.min() - r) * d, (ys.min() - r) * d, (xs.max() + r) * d, (ys.max() + r) * d)
+    }
     is DrawCmd.Backdrop -> Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
     else -> null
 }

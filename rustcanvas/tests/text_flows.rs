@@ -438,6 +438,14 @@ fn a_host_can_hand_over_the_font_after_start_and_the_text_re_wraps() {
         differs > 0,
         "real metrics wrap differently from the guess at some width"
     );
+    rt.clock.set(1000);
+    let now = rt.now();
+    assert!(rt.screenshot_now(2.0).is_ok());
+    assert_eq!(
+        rt.now(),
+        now,
+        "a picture of this very moment leaves the clock alone"
+    );
     assert!(rt.screenshot(2.0).is_ok(), "the PNG uses the same font");
 }
 

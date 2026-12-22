@@ -66,6 +66,7 @@ fn the_scene_has_sprites_lines_and_a_template_image_at_every_size() {
         assert_eq!(count(|c| matches!(c, DrawCmd::Image { .. })), 1, "{w}x{h}");
         assert_eq!(count(|c| matches!(c, DrawCmd::Sprite { .. })), 9, "{w}x{h}");
         assert_eq!(count(|c| matches!(c, DrawCmd::Line { .. })), 2, "{w}x{h}");
+        assert_eq!(count(|c| matches!(c, DrawCmd::Path { .. })), 2, "{w}x{h}");
         let view = Rect::new(0.0, 0.0, w, h);
         for c in &cmds {
             if let Some(r) = c.bounds() {

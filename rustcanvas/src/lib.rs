@@ -42,7 +42,7 @@ pub use plugin::{Haptic, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, R
 pub use runtime::Runtime;
 pub use select::{Caret, SelOp, SelectableInfo, Selection};
 pub use text::{FontSource, TextEngine};
-pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, SpriteOpts, Target, Ui};
+pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, PathOpts, SpriteOpts, Target, Ui};
 
 /// Generates the Swift/Kotlin API for an `App` through UniFFI. Use once, in the app's cdylib crate
 /// (which needs `uniffi` as a dependency). Hosts get `UiApp` plus the draw/input types.
@@ -176,6 +176,15 @@ macro_rules! host {
                     y2: f32,
                     width: f32,
                     color: u32,
+                },
+                /// A polygon / polyline: `points` is x, y, x, y, ... Fill the inside with `fill` (non-zero winding), then
+                /// stroke with `stroke`, round joins and caps; `closed` also strokes last to first. Alpha 0 = skip.
+                Path {
+                    points: Vec<f32>,
+                    closed: bool,
+                    fill: u32,
+                    stroke: u32,
+                    width: f32,
                 },
                 /// Clip everything up to the matching `PopClip` to this rect (they nest).
                 PushClip {
@@ -396,6 +405,19 @@ macro_rules! host {
                         y2,
                         width,
                         color,
+                    },
+                    $crate::DrawCmd::Path {
+                        points,
+                        closed,
+                        fill,
+                        stroke,
+                        width,
+                    } => DrawCmd::Path {
+                        points: points.into_iter().flatten().collect(),
+                        closed,
+                        fill,
+                        stroke,
+                        width,
                     },
                     $crate::DrawCmd::PushClip { x, y, w, h } => DrawCmd::PushClip { x, y, w, h },
                     $crate::DrawCmd::PopClip => DrawCmd::PopClip,

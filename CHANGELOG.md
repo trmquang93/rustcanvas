@@ -2,6 +2,22 @@
 
 Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned independently (see [docs/publishing.md](docs/publishing.md)). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/) (below 1.0 a breaking change is a minor bump).
 
+## [Unreleased]
+
+### Added
+- `Ui::path(points, PathOpts { closed, fill, stroke, width })` and `DrawCmd::Path`: a polygon or polyline of any length as one command, filled and / or stroked with round joins and caps. `Ui::line` draws one segment, so a translucent stroke made of many darkened at every joint and a filled concave shape was not possible at all. Example: `examples/sprites`.
+
+- `Runtime::screenshot_now(scale)` (feature `render`): a picture of this very moment. `screenshot` first skips 10 s so that animations are over, which a real-time app cannot use (its game runs on).
+
+### Fixed
+- Hosts: an animation that `view()` declares while it is drawn (`animate_until`) starts by itself and survives a gap. The hosts read the status before that draw, so an app that always moves stood still from its first frame (Android), or after a stall longer than its horizon, e.g. the background (both), until the next touch.
+- iOS plugin kit: a widget whose view already has a size (an ad banner) fills its slot instead of keeping that size as an offset.
+- A button drawn on top of a `Kinds::GRAB` region keeps its touch. The region claimed every touch-down inside it, so a full-screen drawing surface made every button over it dead. A `GRAB` region still wins over widgets drawn before it.
+
+### Changed
+- The UniFFI `DrawCmd` has the `Path` variant: use the hosts from this release.
+- Hosts forward every touch sample, not only the newest per frame (iOS `coalescedTouches`, Android `historical`), so a fast freehand stroke stays a curve instead of a few straight segments. More `touch` calls while a finger moves; the ABI is unchanged.
+
 ## [0.2.0]
 
 ### Added

@@ -84,8 +84,6 @@ struct ContentView: View {
                     app.setDensity(pixelsPerPoint: Float(displayScale))
                     resize(geo.size, outer.safeAreaInsets)
                     sync()
-                    // Rust only learns how long the first frame animates once it has been painted.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sync() }
                     // Debug aid for screenshots: launch with `-autoplay N`.
                     let args = ProcessInfo.processInfo.arguments
                     if let k = args.firstIndex(of: "-autoplay"), k + 1 < args.count, let n = UInt32(args[k + 1]) {
@@ -158,8 +156,15 @@ struct ContentView: View {
     }
 
     /// Re-reads what Rust wants from the host: more frames, the keyboard.
-    private func sync() {
+    private func sync(drawn: Bool = false) {
         let status = app.status()
+        if !status.animating && !drawn {
+            // `view()` can declare its animation (`animate_until`) only while it is drawn, and this read can come before the
+            // draw: after a tap, or after a gap (the app was in the background) in which the last horizon ran out. Paint once
+            // more and ask again, else an app that always moves stands still until the next touch.
+            if animating { frame += 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sync(drawn: true) }
+        }
         animating = status.animating
         if status.keyboard != keyboard { keyboard = status.keyboard }
         if status.returnKey != returnKey { returnKey = status.returnKey }
@@ -265,10 +270,23 @@ struct ContentView: View {
         case let .line(x1, y1, x2, y2, width, _):
             let k = width / 2
             return r(min(x1, x2) - k, min(y1, y2) - k, abs(x2 - x1) + width, abs(y2 - y1) + width)
+        case let .path(points, closed, _, _, width):
+            return path(points, closed: closed).boundingRect.insetBy(dx: -CGFloat(width) / 2, dy: -CGFloat(width) / 2)
         default: return nil
         }
     }
 
+
+    /// The outline of `DrawCmd.path` (`points` is x, y, x, y, ...).
+    private static func path(_ points: [Float], closed: Bool) -> Path {
+        var p = Path()
+        for i in stride(from: 0, to: points.count - 1, by: 2) {
+            let at = CGPoint(x: CGFloat(points[i]), y: CGFloat(points[i + 1]))
+            if i == 0 { p.move(to: at) } else { p.addLine(to: at) }
+        }
+        if closed { p.closeSubpath() }
+        return p
+    }
 
     private func draw(_ cmd: DrawCmd, in ctx: GraphicsContext) {
         switch cmd {
@@ -303,6 +321,12 @@ struct ContentView: View {
             path.move(to: CGPoint(x: CGFloat(x1), y: CGFloat(y1)))
             path.addLine(to: CGPoint(x: CGFloat(x2), y: CGFloat(y2)))
             ctx.stroke(path, with: .color(Color(argb: color)), style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round))
+        case let .path(points, closed, fill, stroke, width):
+            let path = ContentView.path(points, closed: closed)
+            if fill >> 24 != 0 { ctx.fill(path, with: .color(Color(argb: fill))) }
+            if stroke >> 24 != 0, width > 0 {
+                ctx.stroke(path, with: .color(Color(argb: stroke)), style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round, lineJoin: .round))
+            }
         case let .text(text, x, y, w, h, size, bold, color, align):
             let label = Text(text)
                 .font(fonts.font(size: CGFloat(size), bold: bold))
@@ -421,7 +445,9 @@ final class TouchView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids[ObjectIdentifier(t)] { onTouch(id, .move, t.location(in: self)) }
+            guard let id = ids[ObjectIdentifier(t)] else { continue }
+            // Every sample the panel took since the last event (up to 240 Hz), so a fast stroke stays a curve.
+            for c in event?.coalescedTouches(for: t) ?? [t] { onTouch(id, .move, c.location(in: self)) }
         }
     }
 

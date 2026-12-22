@@ -183,7 +183,6 @@ What is left, ordered by how much each helps "agent builds, human verifies the r
 - Shared-element transitions
 - Deep links
 - Scroll chaining
-- A `GRAB` region beats a button under it: document it or change the arena
 
 **Plugins and distribution**
 - Publish the Android kit (`rustcanvas-plugin-kit`) on Maven Central, and replace the placeholder URLs and coordinates in the plugin template

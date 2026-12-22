@@ -1,7 +1,9 @@
 //! Colour art: one 64x64 picture drawn eight ways (as a template image, then with `ui.sprite` whole, turned,
-//! flipped, cropped, half transparent and as an atlas frame), plus `ui.line`. The app the sprite device
+//! flipped, cropped, half transparent and as an atlas frame), plus `ui.line` and `ui.path`. The app the sprite device
 //! evidence is taken from. No platform code at all.
-use rustcanvas::{App, AtlasAsset, ButtonKind, Cx, Env, ImageAsset, Rect, SpriteOpts, Ui};
+use rustcanvas::{
+    App, AtlasAsset, ButtonKind, Cx, Env, ImageAsset, PathOpts, Rect, SpriteOpts, Ui,
+};
 use serde_json::{json, Value};
 use std::f32::consts::FRAC_PI_2;
 
@@ -114,6 +116,28 @@ impl App for Sprites {
         let (a, b) = ((area.x + 130.0, y + 40.0), (area.x + 220.0, y + 6.0));
         ui.line(a, b, 8.0, 0xFFD0_3030);
         ui.line(b, (b.0 + 30.0, b.1 + 30.0), 4.0, 0xFF30_60D0);
+        // A hill (filled and outlined) and a hand-drawn stroke over it, one command each.
+        let hill = [(256.0, 34.0), (264.0, 12.0), (274.0, 22.0), (284.0, 34.0)];
+        let at = |p: &[(f32, f32)]| -> Vec<(f32, f32)> {
+            p.iter().map(|p| (area.x + p.0, y + p.1)).collect()
+        };
+        ui.path(
+            &at(&hill),
+            PathOpts {
+                closed: true,
+                fill: 0xFF92_400E,
+                stroke: 0xFF17_1717,
+                width: 2.0,
+            },
+        );
+        ui.path(
+            &at(&[(256.0, 8.0), (264.0, 3.0), (274.0, 10.0), (284.0, 4.0)]),
+            PathOpts {
+                stroke: 0x8030_60D0,
+                width: 5.0,
+                ..PathOpts::default()
+            },
+        );
         ui.button(
             Rect::new(area.x, y + 64.0, area.w, 48.0),
             "Spin",
