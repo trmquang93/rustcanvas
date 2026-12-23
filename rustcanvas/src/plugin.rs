@@ -847,6 +847,9 @@ impl<A: App> Runtime<A> {
         for (name, png) in cx.images {
             self.store_image(name, png);
         }
+        for (id, req) in cx.scrolls {
+            self.request_scroll(&id, req);
+        }
         for call in cx.calls {
             self.route_call(call);
         }

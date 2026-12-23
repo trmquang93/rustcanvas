@@ -31,6 +31,14 @@ pub struct Cx {
     pub(crate) focus: Option<String>,
     /// Images put or removed during this callback (`put_image`), in order; empty bytes remove.
     pub(crate) images: Vec<(String, Vec<u8>)>,
+    /// Scroll requests made during this callback (`scroll_to_end`, `scroll_by`), in order.
+    pub(crate) scrolls: Vec<(String, ScrollRequest)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScrollRequest {
+    End,
+    By(f32),
 }
 
 impl Cx {
@@ -40,6 +48,7 @@ impl Cx {
             now,
             busy_until: 0,
             calls: Vec::new(),
+            scrolls: Vec::new(),
             next_token: 0,
             blur: false,
             newline: false,
@@ -65,6 +74,17 @@ impl Cx {
     /// Something animates for the next `ms`: hosts keep drawing frames until then.
     pub fn animate(&mut self, ms: f32) {
         self.busy_until = self.busy_until.max(self.now + ms.ceil() as u64);
+    }
+
+    /// Jumps scroll area `id` to its end as the next frame lays it out (a chat after the user sends).
+    pub fn scroll_to_end(&mut self, id: &str) {
+        self.scrolls.push((id.to_string(), ScrollRequest::End));
+    }
+
+    /// Moves scroll area `id` by `dy` points without stopping a fling: call it with the height of rows just
+    /// added above the visible ones (older messages loaded), so what is on screen stays put.
+    pub fn scroll_by(&mut self, id: &str, dy: f32) {
+        self.scrolls.push((id.to_string(), ScrollRequest::By(dy)));
     }
 
     /// Takes focus off the text field, which hides the soft keyboard (a single-line `TextField`

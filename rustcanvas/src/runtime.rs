@@ -2,7 +2,7 @@
 //! animation state. Hosts talk to this (through the `host!` bindings) and nothing else.
 use crate::a11y::{Live, Node};
 use crate::anim::Clock;
-use crate::app::{App, Cx, Env};
+use crate::app::{App, Cx, Env, ScrollRequest};
 use crate::draw::{Dir, DrawCmd, Edit, Input, Key, Phase};
 use crate::geom::{Insets, Rect};
 use crate::gesture::{
@@ -397,6 +397,8 @@ pub struct Runtime<A: App> {
     snaps: HashMap<String, f32>,
     /// Scroll areas that hide the keyboard when a drag reaches it (`Ui::scroll_dismisses_keyboard`).
     keyboard_scrolls: Vec<String>,
+    /// The `follow_end` areas of the last frame, each with the longest offset it had then.
+    follow: HashMap<String, f32>,
     /// The focused field has to be scrolled above the keyboard (see `reveal_focus`).
     reveal: bool,
     /// The field that had focus in the last frame, to see it change.
@@ -525,6 +527,7 @@ impl<A: App> Runtime<A> {
             geoms: HashMap::new(),
             snaps: HashMap::new(),
             keyboard_scrolls: Vec::new(),
+            follow: HashMap::new(),
             reveal: false,
             last_focus: None,
             lists: HashMap::new(),
@@ -673,6 +676,7 @@ impl<A: App> Runtime<A> {
             now: self.now(),
             busy_until: self.busy_until,
             calls: Vec::new(),
+            scrolls: Vec::new(),
             next_token: self.host.next_token,
         }
     }
@@ -1124,20 +1128,21 @@ impl<A: App> Runtime<A> {
             );
         }
         // Areas a finger holds keep their offset (it may be past an end) until it lets go.
-        let held: Vec<&str> = match self.drag.as_ref() {
+        let held: Vec<String> = match self.drag.as_ref() {
             Some(d) => d
                 .caught
                 .iter()
-                .map(String::as_str)
+                .cloned()
                 .chain(if let Claim::Scroll(a) = &d.claim {
-                    Some(a.id.as_str())
+                    Some(a.id.clone())
                 } else {
                     None
                 })
                 .collect(),
             None => Vec::new(),
         };
-        let (mut until, mut again) = (0, false);
+        let follow = std::mem::take(&mut ui.follow_ends);
+        let (mut until, mut again) = (0, self.follow_ends(&follow, &held));
         for (id, st) in self.scrolls.iter_mut() {
             let max = self.geoms.get(id).map_or(f32::MAX, |g| g.max);
             match st.motion {
@@ -1151,7 +1156,7 @@ impl<A: App> Runtime<A> {
                         st.motion = None;
                     }
                 },
-                None if !held.contains(&id.as_str()) => {
+                None if !held.contains(id) => {
                     let at = st.offset.clamp(0.0, max);
                     again |= (at - st.offset).abs() > 0.01;
                     st.offset = at;
@@ -1321,6 +1326,48 @@ impl<A: App> Runtime<A> {
     }
 
     /// Moves an area's remembered position by `by` (see `Ui::scroll_shifts`).
+    /// `Cx::scroll_to_end` / `Cx::scroll_by`: the next frame clamps and draws it.
+    pub(crate) fn request_scroll(&mut self, id: &str, req: ScrollRequest) {
+        match req {
+            ScrollRequest::End => {
+                // Past any end: the frame clamps to the real one. A follow area then rests there.
+                let s = self.scrolls.entry(id.to_string()).or_default();
+                s.offset = f32::MAX;
+                s.motion = None;
+                self.follow.remove(id);
+            }
+            ScrollRequest::By(dy) => {
+                self.shift_scroll(id, dy);
+                // Rows added above are not growth at the end.
+                if let Some(end) = self.follow.get_mut(id) {
+                    *end += dy;
+                }
+            }
+        }
+    }
+
+    /// `Ui::follow_end`: an area that just appeared, or rested at its end, goes to the new end.
+    /// True if one moved and the frame must be built again.
+    fn follow_ends(&mut self, ids: &[String], held: &[String]) -> bool {
+        let mut moved = false;
+        let mut seen = HashMap::new();
+        for id in ids {
+            let Some(max) = self.geoms.get(id).map(|g| g.max) else {
+                continue;
+            };
+            let before = self.follow.get(id).copied();
+            let s = self.scrolls.entry(id.clone()).or_default();
+            let at_end = before.is_none_or(|end| s.offset >= end - 1.0);
+            if at_end && s.motion.is_none() && !held.contains(id) && (s.offset - max).abs() > 0.01 {
+                s.offset = max;
+                moved = true;
+            }
+            seen.insert(id.clone(), max);
+        }
+        self.follow = seen;
+        moved
+    }
+
     fn shift_scroll(&mut self, id: &str, by: f32) {
         let s = self.scrolls.entry(id.to_string()).or_default();
         s.offset += by;

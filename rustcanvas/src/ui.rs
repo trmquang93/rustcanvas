@@ -322,6 +322,8 @@ pub struct Ui<A> {
     pub scroll_snaps: HashMap<String, f32>,
     /// See `scroll_dismisses_keyboard`.
     pub keyboard_scrolls: Vec<String>,
+    /// See `follow_end`.
+    pub follow_ends: Vec<String>,
     /// Row heights of the variable-height lists, handed in and out by the runtime.
     pub lists: HashMap<String, ListMeasure>,
     /// Offset corrections a list made this frame (it measured a row above the viewport top): the
@@ -384,6 +386,7 @@ impl<A: Clone + PartialEq> Ui<A> {
             scroll_offsets: HashMap::new(),
             scroll_snaps: HashMap::new(),
             keyboard_scrolls: Vec::new(),
+            follow_ends: Vec::new(),
             lists: HashMap::new(),
             scroll_shifts: HashMap::new(),
             fields: Vec::new(),
@@ -1694,6 +1697,13 @@ impl<A: Clone + PartialEq> Ui<A> {
     /// (`.scrollDismissesKeyboard(.interactively)`, without the keyboard following the finger).
     pub fn scroll_dismisses_keyboard(&mut self, id: &str) {
         self.keyboard_scrolls.push(id.to_string());
+    }
+
+    /// The vertical area `id` (drawn this frame) stays at its end: it opens there, and while it rests there,
+    /// content that grows (or a viewport that shrinks, as when the keyboard comes up) keeps the end in view. A
+    /// reader who scrolled up is left where they are. A chat or a log.
+    pub fn follow_end(&mut self, id: &str) {
+        self.follow_ends.push(id.to_string());
     }
 
     /// A vertically scrolling, clipped area. Lay content out inside the rect handed to `content`
