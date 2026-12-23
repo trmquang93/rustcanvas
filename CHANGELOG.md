@@ -8,6 +8,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - Plugins `plugins/qr`, `plugins/secure`, `plugins/biometric`, `plugins/push`: QR scanning, Keychain / Keystore, Face ID and fingerprint, APNs / FCM with notes the server cannot read (ChaCha20-Poly1305, opened by the notification service extension on iOS).
 - Images made at run time: `Cx::put_image` / `remove_image`, `HostStatus.images_rev`, `UiApp::images_changed`.
 - `Ui::follow_end(id)` (an area that stays at its end, as a chat does), `Cx::scroll_to_end(id)` and `Cx::scroll_by(id, dy)`.
+- Fix (iOS host): a frame asked for while nothing moves (a plugin's answer, a waker) is painted at once, not at the next touch. Apps made before this: copy the `revision` lines into their `ContentView.swift`.
 - A code font: `Ui::code`, `Ui::code_paragraph`, `FontSource::with_mono`, `UiApp::set_mono_fonts`; a bundled `*Mono*` font file is it.
 - Emoji are measured as wide as the phone draws them.
 - `Ui::path(points, PathOpts { closed, fill, stroke, width })` and `DrawCmd::Path`: a polygon or polyline of any length as one command, filled and / or stroked with round joins and caps. `Ui::line` draws one segment, so a translucent stroke made of many darkened at every joint and a filled concave shape was not possible at all. Example: `examples/sprites`.

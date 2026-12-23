@@ -57,10 +57,14 @@ struct ContentView: View {
         GeometryReader { outer in
             let insets = outer.safeAreaInsets
             GeometryReader { geo in
+                // Read by the view itself, not only inside the renderer or the timeline: their reads do not always make a
+                // dependency, so at rest a new frame (a plugin's answer, a keystroke, a message from another thread)
+                // stayed unpainted until the next touch.
+                let revision = frame
                 // While Rust animates, the timeline repaints every frame; when it is done it pauses.
                 TimelineView(.animation(paused: !animating)) { timeline in
                     Canvas { ctx, _ in
-                        _ = frame
+                        _ = revision
                         _ = timeline.date
                         let cmds = app.scene()
                         place(natives: cmds)  // the real views of native widgets move with this very frame
