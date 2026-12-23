@@ -47,3 +47,35 @@ fn the_low_field_is_scrolled_above_the_keyboard() {
     rt.frame();
     assert!(rt.scroll_offset("page") > 0.0);
 }
+
+/// What the hosts do with VoiceOver on: read the accessibility tree at every draw, also while a finger is down.
+#[test]
+fn a_tap_stays_a_tap_while_the_host_reads_the_accessibility_tree() {
+    use text_input::rustcanvas_host::{Insets, PointerPhase, UiApp};
+    let app = UiApp::new(String::new());
+    let none = Insets {
+        top: 0.0,
+        left: 0.0,
+        bottom: 0.0,
+        right: 0.0,
+    };
+    app.resize(393.0, 852.0, none);
+    app.run_command("focus search".into());
+    app.run_command("type one two".into());
+    let field = app
+        .accessibility()
+        .into_iter()
+        .find(|n| n.value.as_deref() == Some("one two"))
+        .expect("the search field");
+    let (x, y) = (field.x + 30.0, field.y + field.h / 2.0);
+    app.touch(0, PointerPhase::Down, x, y);
+    app.scene();
+    app.accessibility();
+    app.touch(0, PointerPhase::Up, x, y);
+    let editor = app.editor().expect("the field keeps the focus");
+    assert_eq!(
+        editor.sel_start, editor.sel_end,
+        "a tap puts the caret, only a long press selects the word"
+    );
+    assert!(editor.sel_end < 7, "the caret moved to the finger");
+}

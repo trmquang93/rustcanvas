@@ -204,6 +204,12 @@ impl<A: App> Runtime<A> {
     /// lines, and the rest becomes `Text` nodes.
     pub fn accessibility(&mut self) -> Vec<A11yNode> {
         self.settle();
+        self.accessibility_now()
+    }
+
+    /// Like `accessibility`, but of this very moment: the clock is not moved. For hosts, which ask at every draw while a
+    /// screen reader is on: moving the clock there made every tap a long press and ended every animation at once.
+    pub fn accessibility_now(&mut self) -> Vec<A11yNode> {
         let frame = self.frame();
         let texts: Vec<(&str, Rect)> = crate::agent::visible(&frame.cmds)
             .into_iter()

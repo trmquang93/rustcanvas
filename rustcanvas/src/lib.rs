@@ -631,7 +631,7 @@ macro_rules! host {
                     self.rt
                         .lock()
                         .unwrap()
-                        .accessibility()
+                        .accessibility_now()
                         .into_iter()
                         .map(|n| A11yNode {
                             role: match n.role {
