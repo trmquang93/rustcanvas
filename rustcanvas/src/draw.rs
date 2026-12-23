@@ -15,6 +15,28 @@ pub enum TextAlign {
     Right,
 }
 
+/// First character of a [`DrawCmd::Text`] that is drawn with the code font (`Ui::code`). A Unicode noncharacter, reserved
+/// for in-process signals, so no real text starts with it. A mark in the string (not a new field or command) keeps the
+/// host contract's shape: a host that never sees code text needs no change.
+pub const MONO_MARK: char = '\u{FDD0}';
+
+/// Splits the text of a [`DrawCmd::Text`] into "draw with the code font?" and the characters to draw.
+pub fn split_mono(text: &str) -> (bool, &str) {
+    match text.strip_prefix(MONO_MARK) {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    }
+}
+
+/// Width and height in pixels of a PNG, from its header; `None` if `bytes` is not a PNG.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || bytes[..8] != *b"\x89PNG\r\n\x1a\n" || bytes[12..16] != *b"IHDR" {
+        return None;
+    }
+    let n = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    Some((n(16), n(20)))
+}
+
 /// One thing to paint, back to front. The host never wraps, measures or lays out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCmd {

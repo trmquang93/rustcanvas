@@ -844,6 +844,9 @@ impl<A: App> Runtime<A> {
         if cx.blur {
             self.focus = None;
         }
+        for (name, png) in cx.images {
+            self.store_image(name, png);
+        }
         for call in cx.calls {
             self.route_call(call);
         }

@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 
 /// Approximate advance of one character, as a fraction of the font size (no font provided).
 pub const GLYPH_WIDTH: f32 = 0.5;
+/// Advance of one character of the code font when the project bundles none (the hosts' system monospace).
+pub const MONO_WIDTH: f32 = 0.6;
 /// Line box height as a multiple of the font size.
 pub const LINE_HEIGHT: f32 = 1.35;
 /// A line whose width exceeds the limit by less than this still fits (float noise).
@@ -41,11 +43,14 @@ impl Deref for Bytes {
     }
 }
 
-/// The project's font files (TTF/OTF). `bold` falls back to `regular` when `None`.
+/// The project's font files (TTF/OTF). `bold` falls back to `regular` when `None`. `mono` is the code font
+/// (`Ui::code`); `None` = the platform's monospace.
 #[derive(Clone)]
 pub struct FontSource {
     pub regular: Bytes,
     pub bold: Option<Bytes>,
+    pub mono: Option<Bytes>,
+    pub mono_bold: Option<Bytes>,
 }
 
 impl FontSource {
@@ -54,7 +59,16 @@ impl FontSource {
         FontSource {
             regular: Bytes::Static(regular),
             bold: bold.map(Bytes::Static),
+            mono: None,
+            mono_bold: None,
         }
+    }
+
+    /// Adds the code font compiled into the app (`Ui::code`).
+    pub fn with_mono(mut self, regular: &'static [u8], bold: Option<&'static [u8]>) -> Self {
+        self.mono = Some(Bytes::Static(regular));
+        self.mono_bold = bold.map(Bytes::Static);
+        self
     }
 
     /// Fonts read at run time (headless runs, tests).
@@ -62,12 +76,15 @@ impl FontSource {
         FontSource {
             regular: Bytes::Owned(regular.into()),
             bold: bold.map(|b| Bytes::Owned(b.into())),
+            mono: None,
+            mono_bold: None,
         }
     }
 
     /// Loads every `.ttf` / `.otf` in `dir`: a file whose name contains "bold" (e.g. `Inter-SemiBold.otf`,
     /// `Roboto-Bold.ttf`) is the bold face, the first other file is the regular one. One file alone
-    /// serves for both.
+    /// serves for both. A file whose name contains "mono" is the code font (and its bold), not the text font,
+    /// unless it is the only kind there is.
     #[cfg(feature = "render")]
     pub fn from_dir(dir: &std::path::Path) -> Result<FontSource, String> {
         let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -85,23 +102,38 @@ impl FontSource {
             })
             .collect();
         files.sort();
-        let is_bold = |p: &std::path::PathBuf| {
+        let named = |p: &std::path::PathBuf, word: &str| {
             p.file_name()
-                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("bold"))
+                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(word))
         };
-        let regular = files
+        let (mono, mut text): (Vec<_>, Vec<_>) = files.iter().partition(|p| named(p, "mono"));
+        if text.is_empty() {
+            text = mono.clone();
+        }
+        let is_bold = |p: &std::path::PathBuf| named(p, "bold");
+        let regular = *text
             .iter()
             .find(|p| !is_bold(p))
-            .or(files.first())
+            .or(text.first())
             .ok_or_else(|| format!("no .ttf or .otf font in {}", dir.display()))?;
-        let bold = files.iter().find(|p| is_bold(p));
+        let bold = text.iter().copied().find(|p| is_bold(p));
         let read = |p: &std::path::PathBuf| {
             std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
         };
-        Ok(FontSource::from_vecs(
-            read(regular)?,
-            bold.map(read).transpose()?,
-        ))
+        let mut source = FontSource::from_vecs(read(regular)?, bold.map(read).transpose()?);
+        let owned = |p: &std::path::PathBuf| read(p).map(|b| Bytes::Owned(b.into()));
+        source.mono = mono
+            .iter()
+            .find(|p| !is_bold(p))
+            .or(mono.first())
+            .map(|p| owned(p))
+            .transpose()?;
+        source.mono_bold = mono
+            .iter()
+            .find(|p| is_bold(p))
+            .map(|p| owned(p))
+            .transpose()?;
+        Ok(source)
     }
 
     /// The project's fonts: the folder in `RUSTCANVAS_FONTS` (reflex `--fonts DIR`), else
@@ -147,8 +179,78 @@ pub struct ShapedLine {
 pub struct TextEngine {
     source: Option<FontSource>,
     faces: Vec<Face>,
+    /// The code font, regular and bold.
+    mono: Vec<Face>,
     cx: Mutex<Cx>,
-    widths: Mutex<HashMap<(String, u32, bool), f32>>,
+    widths: Mutex<HashMap<(String, u32, u8), f32>>,
+}
+
+/// Which face: bit 0 = bold, bit 1 = code font.
+const MONO: u8 = 2;
+
+/// Advance of a colour emoji at `size` points: the hosts draw emoji with the system emoji font, whose advance is
+/// wider than the size at small sizes (Apple Color Emoji, measured with CoreText: 17 pt at 12, 23 at 17, 38 at 34).
+pub fn emoji_advance(size: f32) -> f32 {
+    const AT: [(f32, f32); 7] = [
+        (12.0, 17.0),
+        (13.0, 19.0),
+        (15.0, 21.0),
+        (17.0, 23.0),
+        (20.0, 25.0),
+        (24.0, 27.0),
+        (34.0, 38.0),
+    ];
+    let (first, last) = (AT[0], AT[AT.len() - 1]);
+    if size <= first.0 {
+        return size * first.1 / first.0;
+    }
+    AT.windows(2)
+        .find(|w| size <= w[1].0)
+        .map_or(size * last.1 / last.0, |w| {
+            w[0].1 + (size - w[0].0) * (w[1].1 - w[0].1) / (w[1].0 - w[0].0)
+        })
+}
+
+/// Is this grapheme drawn as a colour emoji?
+fn is_emoji(grapheme: &str) -> bool {
+    let Some(first) = grapheme.chars().next() else {
+        return false;
+    };
+    if grapheme.contains('\u{FE0E}') {
+        return false;
+    }
+    if grapheme.contains('\u{FE0F}') || grapheme.contains('\u{20E3}') {
+        return true;
+    }
+    matches!(first as u32,
+        0x1F000..=0x1FAFF
+        // The older symbols that are emoji without a variation selector (Unicode `Emoji_Presentation`).
+        | 0x231A..=0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE | 0x2614..=0x2615
+        | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA..=0x26AB | 0x26BD..=0x26BE | 0x26C4..=0x26C5
+        | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3 | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A..=0x270B
+        | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF
+        | 0x2B1B..=0x2B1C | 0x2B50 | 0x2B55)
+}
+
+/// Width without a font: `each` of the size per character, an emoji as the hosts draw it.
+fn approximate_width(text: &str, size: f32, each: f32) -> f32 {
+    if text.chars().all(|c| (c as u32) < 0x2000) {
+        return text.chars().count() as f32 * size * each;
+    }
+    let b = shaping::boundaries(text);
+    if b.len() < 2 {
+        return text.chars().count() as f32 * size * each;
+    }
+    b.windows(2)
+        .map(|w| {
+            let g = &text[w[0]..w[1]];
+            if is_emoji(g) {
+                emoji_advance(size)
+            } else {
+                g.chars().count() as f32 * size * each
+            }
+        })
+        .sum()
 }
 
 impl TextEngine {
@@ -157,6 +259,7 @@ impl TextEngine {
         TextEngine {
             source: None,
             faces: Vec::new(),
+            mono: Vec::new(),
             cx: Mutex::new(Cx::default()),
             widths: Mutex::new(HashMap::new()),
         }
@@ -176,12 +279,50 @@ impl TextEngine {
         for (name, f) in [("regular", &regular), ("bold", &bold)] {
             shaping::check(&f.data).map_err(|e| format!("the {name} font file: {e}"))?;
         }
-        Ok(TextEngine {
+        let mono = source.mono.clone().zip(Some(source.mono_bold.clone()));
+        let mut engine = TextEngine {
             source: Some(source),
             faces: vec![regular, bold],
+            mono: Vec::new(),
             cx: Mutex::new(Cx::default()),
             widths: Mutex::new(HashMap::new()),
-        })
+        };
+        if let Some((regular, bold)) = mono {
+            engine.set_mono(regular, bold)?;
+        }
+        Ok(engine)
+    }
+
+    /// Measures and draws code text with these files from now on (`bold` falls back to `regular`).
+    pub fn set_mono(&mut self, regular: Bytes, bold: Option<Bytes>) -> Result<(), String> {
+        let bold = bold.unwrap_or_else(|| regular.clone());
+        for f in [&regular, &bold] {
+            shaping::check(f).map_err(|e| format!("the code font file: {e}"))?;
+        }
+        self.mono = vec![Face { data: regular }, Face { data: bold }];
+        self.widths.lock().unwrap().clear();
+        Ok(())
+    }
+
+    /// Takes the code font `other` had, when the text font is replaced.
+    pub(crate) fn keep_mono(&mut self, other: &TextEngine) {
+        if self.mono.is_empty() {
+            self.mono = other
+                .mono
+                .iter()
+                .map(|f| Face {
+                    data: f.data.clone(),
+                })
+                .collect();
+        }
+    }
+
+    /// The code font's regular and bold files, if there is one.
+    pub fn mono_files(&self) -> Option<(&Bytes, &Bytes)> {
+        self.mono
+            .first()
+            .zip(self.mono.get(1))
+            .map(|(a, b)| (&a.data, &b.data))
     }
 
     /// The engine for app `A`: its `App::fonts()`, else (headless builds) the project's `assets/fonts`,
@@ -212,7 +353,7 @@ impl TextEngine {
     /// Width in points of the widest line of `text` (lines split on `\n`), no wrapping.
     pub fn measure(&self, text: &str, size: f32, bold: bool) -> f32 {
         text.split('\n')
-            .map(|l| self.line_width(l, size, bold))
+            .map(|l| self.line_width(l, size, bold.into()))
             .fold(0.0, f32::max)
     }
 
@@ -221,7 +362,7 @@ impl TextEngine {
         let mut widest = 0.0f32;
         for para in text.split('\n') {
             for (a, b) in segments(para) {
-                widest = widest.max(self.line_width(para[a..b].trim_end(), size, bold));
+                widest = widest.max(self.line_width(para[a..b].trim_end(), size, bold.into()));
             }
         }
         widest
@@ -239,17 +380,36 @@ impl TextEngine {
     /// The same lines as `wrap`, as byte ranges into `text` (a line's text is `text[range]`). What
     /// selection needs: a point on a line maps back to a position in the whole text.
     pub fn wrap_ranges(&self, text: &str, width: f32, size: f32, bold: bool) -> Vec<Range<usize>> {
+        self.wrap_styled(text, width, size, bold.into())
+    }
+
+    /// `measure` in the code font.
+    pub fn measure_code(&self, text: &str, size: f32, bold: bool) -> f32 {
+        text.split('\n')
+            .map(|l| self.line_width(l, size, MONO | u8::from(bold)))
+            .fold(0.0, f32::max)
+    }
+
+    /// `wrap` in the code font.
+    pub fn wrap_code(&self, text: &str, width: f32, size: f32, bold: bool) -> Vec<String> {
+        self.wrap_styled(text, width, size, MONO | u8::from(bold))
+            .into_iter()
+            .map(|r| text[r].to_string())
+            .collect()
+    }
+
+    fn wrap_styled(&self, text: &str, width: f32, size: f32, style: u8) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
         let mut base = 0;
         for para in text.split('\n') {
-            self.wrap_paragraph(para, base, width, size, bold, &mut lines);
+            self.wrap_paragraph(para, base, width, size, style, &mut lines);
             base += para.len() + 1;
         }
         lines
     }
 
-    fn fits(&self, s: &str, width: f32, size: f32, bold: bool) -> bool {
-        self.line_width(s.trim_end(), size, bold) <= width + FIT_EPS
+    fn fits(&self, s: &str, width: f32, size: f32, style: u8) -> bool {
+        self.line_width(s.trim_end(), size, style) <= width + FIT_EPS
     }
 
     fn wrap_paragraph(
@@ -258,7 +418,7 @@ impl TextEngine {
         base: usize,
         width: f32,
         size: f32,
-        bold: bool,
+        style: u8,
         out: &mut Vec<Range<usize>>,
     ) {
         // The line being built is `para[ls..le]` (empty when `le == ls`).
@@ -266,21 +426,21 @@ impl TextEngine {
         let trimmed = |ls: usize, le: usize| base + ls..base + ls + para[ls..le].trim_end().len();
         for (a, b) in segments(para) {
             if le > ls {
-                if self.fits(&para[ls..b], width, size, bold) {
+                if self.fits(&para[ls..b], width, size, style) {
                     le = b;
                     continue;
                 }
                 out.push(trimmed(ls, le));
             }
             (ls, le) = (a, a);
-            if self.fits(&para[a..b], width, size, bold) {
+            if self.fits(&para[a..b], width, size, style) {
                 le = b;
                 continue;
             }
             // A word wider than the line: fill lines character by character.
             for (i, ch) in para[a..b].char_indices() {
                 let end = a + i + ch.len_utf8();
-                if le > ls && !self.fits(&para[ls..end], width, size, bold) {
+                if le > ls && !self.fits(&para[ls..end], width, size, style) {
                     out.push(base + ls..base + le);
                     ls = a + i;
                 }
@@ -293,6 +453,12 @@ impl TextEngine {
     /// The glyphs of one line in visual order, with the line width. `None` without a font.
     pub fn shape_line(&self, text: &str, size: f32, bold: bool) -> Option<ShapedLine> {
         let face = self.faces.get(usize::from(bold))?;
+        Some(self.shape(face, text, size))
+    }
+
+    /// `shape_line` in the code font; `None` when the project has none.
+    pub fn shape_code_line(&self, text: &str, size: f32, bold: bool) -> Option<ShapedLine> {
+        let face = self.mono.get(usize::from(bold))?;
         Some(self.shape(face, text, size))
     }
 
@@ -312,12 +478,12 @@ impl TextEngine {
         let mut out: Vec<(f32, f32)> = Vec::new();
         let mut x = 0.0;
         for (r, rtl) in self.runs(line) {
-            let w = self.line_width(&line[r.clone()], size, bold);
+            let w = self.line_width(&line[r.clone()], size, bold.into());
             let (lo, hi) = (a.max(r.start), b.min(r.end));
             if lo < hi {
                 let (from, to) = (
-                    self.line_width(&line[r.start..lo], size, bold),
-                    self.line_width(&line[r.start..hi], size, bold),
+                    self.line_width(&line[r.start..lo], size, bold.into()),
+                    self.line_width(&line[r.start..hi], size, bold.into()),
                 );
                 let span = if rtl {
                     (x + w - to, x + w - from)
@@ -339,9 +505,9 @@ impl TextEngine {
         let mut x = 0.0;
         let mut found = None;
         for (r, rtl) in self.runs(line) {
-            let w = self.line_width(&line[r.clone()], size, bold);
+            let w = self.line_width(&line[r.clone()], size, bold.into());
             if found.is_none() && r.start <= idx && idx <= r.end {
-                let before = self.line_width(&line[r.start..idx], size, bold);
+                let before = self.line_width(&line[r.start..idx], size, bold.into());
                 found = Some(if rtl { x + w - before } else { x + before });
                 if idx < r.end {
                     break;
@@ -362,14 +528,19 @@ impl TextEngine {
             .map_or(0, |(i, _)| i)
     }
 
-    fn line_width(&self, text: &str, size: f32, bold: bool) -> f32 {
+    fn line_width(&self, text: &str, size: f32, style: u8) -> f32 {
         if text.is_empty() || size <= 0.0 {
             return 0.0;
         }
-        let Some(face) = self.faces.get(usize::from(bold)) else {
-            return text.chars().count() as f32 * size * GLYPH_WIDTH;
+        let (faces, each) = if style & MONO != 0 {
+            (&self.mono, MONO_WIDTH)
+        } else {
+            (&self.faces, GLYPH_WIDTH)
         };
-        let key = (text.to_string(), size.to_bits(), bold);
+        let Some(face) = faces.get(usize::from(style & 1)) else {
+            return approximate_width(text, size, each);
+        };
+        let key = (text.to_string(), size.to_bits(), style);
         if let Some(w) = self.widths.lock().unwrap().get(&key) {
             return *w;
         }
@@ -414,11 +585,23 @@ mod shaping {
         let mut line = ShapedLine::default();
         // Direction comes from the real characters; only then are the ones the font lacks swapped.
         for (range, rtl) in visual_runs(text) {
-            let run: String = text[range].chars().map(|c| drawable(&font, c)).collect();
+            let part = &text[range];
+            let mut run = String::with_capacity(part.len());
+            for w in boundaries(part).windows(2) {
+                let grapheme = &part[w[0]..w[1]];
+                if super::is_emoji(grapheme) {
+                    run.push(EMOJI);
+                } else {
+                    run.extend(grapheme.chars().map(|c| drawable(&font, c)));
+                }
+            }
             shape_run(cx, font, &run, size, rtl, &mut line);
         }
         line
     }
+
+    /// Stands for one emoji grapheme while a run is shaped.
+    const EMOJI: char = '\u{FFFC}';
 
     /// Shapes one directional run and appends it to `line` (glyphs in visual order).
     fn shape_run(
@@ -446,6 +629,19 @@ mod shaping {
             .build();
         shaper.add_str(run);
         shaper.shape_with(|cluster| {
+            // One emoji: the width the host's emoji font takes. The headless PNG shows an empty square there.
+            if run[cluster.source.start as usize..].starts_with(EMOJI) {
+                let advance = super::emoji_advance(size);
+                let square = font.charmap().map('\u{25A1}');
+                let width = font.glyph_metrics(&[]).scale(size).advance_width(square);
+                line.glyphs.push(PlacedGlyph {
+                    id: square,
+                    x: line.width + (advance - width) / 2.0,
+                    y: 0.0,
+                });
+                line.width += advance;
+                return;
+            }
             for g in cluster.glyphs {
                 line.glyphs.push(PlacedGlyph {
                     id: g.id,
@@ -721,6 +917,16 @@ pub fn min_content(text: &str, size: f32, bold: bool) -> f32 {
     with_engine(|e| e.min_content(text, size, bold))
 }
 
+/// `measure` in the code font, with the current app's text engine.
+pub fn measure_code(text: &str, size: f32, bold: bool) -> f32 {
+    with_engine(|e| e.measure_code(text, size, bold))
+}
+
+/// `wrap` in the code font, with the current app's text engine.
+pub fn wrap_code(text: &str, width: f32, size: f32, bold: bool) -> Vec<String> {
+    with_engine(|e| e.wrap_code(text, width, size, bold))
+}
+
 /// Lines of `text` wrapped to `width` points, with the current app's text engine.
 pub fn wrap(text: &str, width: f32, size: f32, bold: bool) -> Vec<String> {
     with_engine(|e| e.wrap(text, width, size, bold))
@@ -734,7 +940,7 @@ pub fn tail_that_fits(text: &str, width: f32, size: f32, bold: bool) -> String {
         let (mut lo, mut hi) = (0, starts.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if e.line_width(&text[starts[mid]..], size, bold) <= width + FIT_EPS {
+            if e.line_width(&text[starts[mid]..], size, bold.into()) <= width + FIT_EPS {
                 hi = mid;
             } else {
                 lo = mid + 1;

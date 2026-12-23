@@ -5,6 +5,10 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 ## [Unreleased]
 
 ### Added
+- Plugins `plugins/qr`, `plugins/secure`, `plugins/biometric`, `plugins/push`: QR scanning, Keychain / Keystore, Face ID and fingerprint, APNs / FCM with notes the server cannot read (ChaCha20-Poly1305, opened by the notification service extension on iOS).
+- Images made at run time: `Cx::put_image` / `remove_image`, `HostStatus.images_rev`, `UiApp::images_changed`.
+- A code font: `Ui::code`, `Ui::code_paragraph`, `FontSource::with_mono`, `UiApp::set_mono_fonts`; a bundled `*Mono*` font file is it.
+- Emoji are measured as wide as the phone draws them.
 - `Ui::path(points, PathOpts { closed, fill, stroke, width })` and `DrawCmd::Path`: a polygon or polyline of any length as one command, filled and / or stroked with round joins and caps. `Ui::line` draws one segment, so a translucent stroke made of many darkened at every joint and a filled concave shape was not possible at all. Example: `examples/sprites`.
 
 - `Env::mailbox` (`Mailbox::post(PluginEvent)`): a thread of the app (a socket, a download) sends the app events; they reach `App::on_host` at the next frame, and the host is woken to draw it. Nothing but a touch, a timer or a plugin could cause a repaint before. Hosts register with `UiApp::set_waker`.
@@ -21,7 +25,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - A button drawn on top of a `Kinds::GRAB` region keeps its touch. The region claimed every touch-down inside it, so a full-screen drawing surface made every button over it dead. A `GRAB` region still wins over widgets drawn before it.
 
 ### Changed
-- The UniFFI `DrawCmd` has the `Path` variant and `HostStatus` has `editor_rev`: use the hosts and plugin kits from this release together (the hosts use the kits' text input).
+- The UniFFI `DrawCmd` has the `Path` variant and `HostStatus` has `editor_rev` and `images_rev`: use the hosts and plugin kits from this release together (the hosts use the kits' text input). Code that builds a `HostStatus` literal (tests) needs the new fields.
 - Hosts forward every touch sample, not only the newest per frame (iOS `coalescedTouches`, Android `historical`), so a fast freehand stroke stays a curve instead of a few straight segments. More `touch` calls while a finger moves; the ABI is unchanged.
 
 ## [0.2.0]

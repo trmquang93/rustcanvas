@@ -83,6 +83,8 @@ macro_rules! host {
                 /// Plugin calls wait for the host: call `UiApp::take_calls` once. Zero on idle frames, so
                 /// the plugin channel costs no extra foreign call.
                 pub calls: u32,
+                /// Moves when `Cx::put_image` / `remove_image` ran: call `UiApp::images_changed`.
+                pub images_rev: u32,
             }
 
             /// The focused text field for the platform's input method. Offsets are UTF-16 units, as in `NSString` and
@@ -519,6 +521,23 @@ macro_rules! host {
                 /// `regular`), so wrapping and sizes use real glyph metrics. Call before the first `scene()`;
                 /// false (and nothing changes) if the bytes are not a font. Without it, an app that does not
                 /// embed a font via `App::fonts` measures text approximately.
+                /// The bundled code font (`Ui::code`), when the app has one; without it hosts use the platform's monospace.
+                pub fn set_mono_fonts(&self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
+                    self.rt.lock().unwrap().set_mono_fonts(regular, bold)
+                }
+
+                /// Images the app made at run time (`Cx::put_image`) since revision `since` (`HostStatus.images_rev`;
+                /// 0 = all): decode and keep by name next to `images()`. An empty `png` = drop that name.
+                pub fn images_changed(&self, since: u32) -> Vec<ImageAsset> {
+                    self.rt
+                        .lock()
+                        .unwrap()
+                        .images_since(since)
+                        .into_iter()
+                        .map(|(name, png)| ImageAsset { name, png })
+                        .collect()
+                }
+
                 pub fn set_fonts(&self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
                     self.rt
                         .lock()
@@ -699,6 +718,7 @@ macro_rules! host {
                     HostStatus {
                         animating,
                         keyboard,
+                        images_rev: rt.images_rev(),
                         editor_rev: rt.editor_rev(),
                         return_key: match rt.return_key() {
                             $crate::ReturnKey::Return => HostReturnKey::Return,

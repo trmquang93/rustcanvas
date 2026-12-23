@@ -103,6 +103,8 @@ fn decode_images(images: &[ImageAsset]) -> HashMap<String, Pixmap> {
 pub struct Fonts {
     regular: fontdue::Font,
     bold: fontdue::Font,
+    /// The code font, regular and bold.
+    mono: Option<(fontdue::Font, fontdue::Font)>,
     engine: Arc<TextEngine>,
 }
 
@@ -130,9 +132,14 @@ impl Fonts {
         };
         let regular = load(&source.regular)?;
         let bold = load(source.bold.as_deref().unwrap_or(&source.regular))?;
+        let mono = match engine.mono_files() {
+            Some((r, b)) => Some((load(r)?, load(b)?)),
+            None => None,
+        };
         Ok(Fonts {
             regular,
             bold,
+            mono,
             engine,
         })
     }
@@ -665,15 +672,29 @@ impl Canvas {
         if size <= 0.0 || text.is_empty() {
             return;
         }
-        let font = if bold {
+        let (mono, text) = crate::draw::split_mono(text);
+        let mut font = if bold {
             &self.fonts.bold
         } else {
             &self.fonts.regular
         };
+        let mut shaped = None;
+        if mono {
+            if let Some((r, b)) = &self.fonts.mono {
+                font = if bold { b } else { r };
+                shaped = self.fonts.engine.shape_code_line(text, size, bold);
+            }
+        }
         let Some(lm) = font.horizontal_line_metrics(size) else {
             return;
         };
-        let Some(line) = self.fonts.engine.shape_line(text, size, bold) else {
+        let shaped = match shaped {
+            Some(line) => Some(line),
+            // No code font: the text face, one cell per character, as wide as layout measured it.
+            None if mono => Some(cells(font, text, size)),
+            None => self.fonts.engine.shape_line(text, size, bold),
+        };
+        let Some(line) = shaped else {
             return;
         };
         let width = line.width;
@@ -740,6 +761,24 @@ impl Canvas {
     }
 }
 
+/// `text` set in fixed cells with a proportional font: the stand-in for a code font the project does not have.
+fn cells(font: &fontdue::Font, text: &str, size: f32) -> crate::text::ShapedLine {
+    let cell = size * crate::text::MONO_WIDTH;
+    let glyphs = text
+        .chars()
+        .enumerate()
+        .map(|(i, c)| crate::text::PlacedGlyph {
+            id: font.lookup_glyph_index(c),
+            x: i as f32 * cell + (cell - font.metrics(c, size).advance_width).max(0.0) / 2.0,
+            y: 0.0,
+        })
+        .collect();
+    crate::text::ShapedLine {
+        width: text.chars().count() as f32 * cell,
+        glyphs,
+    }
+}
+
 impl<A: App> Runtime<A> {
     /// Renders the settled current frame at `scale` pixels per point (2.0 is a typical phone).
     pub fn screenshot(&mut self, scale: f32) -> Result<Image, String> {
@@ -757,14 +796,13 @@ impl<A: App> Runtime<A> {
         } else {
             Fonts::for_project()?
         };
-        render(
-            &frame.cmds,
-            &crate::draw::host_images(A::images(), A::atlases()),
-            fonts,
-            self.width,
-            self.height,
-            scale,
-        )
+        let mut images = crate::draw::host_images(A::images(), A::atlases());
+        images.extend(
+            self.images_since(0)
+                .into_iter()
+                .map(|(name, png)| ImageAsset { name, png }),
+        );
+        render(&frame.cmds, &images, fonts, self.width, self.height, scale)
     }
 
     /// Agent command: `screenshot <out.png> [scale]` writes a PNG and replies with its size.

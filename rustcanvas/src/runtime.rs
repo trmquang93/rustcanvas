@@ -405,6 +405,9 @@ pub struct Runtime<A: App> {
     pub(crate) text: std::sync::Arc<crate::text::TextEngine>,
     /// Atlas frames by name (`App::atlases`), so sprites that name one are pointed at their atlas.
     atlas_frames: crate::draw::FrameIndex,
+    /// `Cx::put_image` images by name with the revision that set them; empty bytes = removed.
+    images: BTreeMap<String, (u32, Vec<u8>)>,
+    images_rev: u32,
     /// Row heights of the variable-height lists (`Ui::list_var`), kept between frames.
     lists: HashMap<String, ListMeasure>,
     /// Device pixels per point, if the host said (1 = unknown).
@@ -542,6 +545,8 @@ impl<A: App> Runtime<A> {
             native_errors: BTreeMap::new(),
             text: std::sync::Arc::new(crate::text::TextEngine::for_app::<A>()),
             atlas_frames: crate::draw::frame_index(&A::atlases()),
+            images: BTreeMap::new(),
+            images_rev: 0,
         }
     }
 
@@ -550,13 +555,56 @@ impl<A: App> Runtime<A> {
     /// heights of variable-height lists are dropped, since they were measured with the old font.
     pub fn set_fonts(&mut self, source: crate::text::FontSource) -> bool {
         match crate::text::TextEngine::new(source) {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                engine.keep_mono(&self.text);
                 self.text = std::sync::Arc::new(engine);
                 self.lists.clear();
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Measure and draw code text (`Ui::code`) with these files (a host that bundles the project's code font).
+    /// False, changing nothing, if they are not readable fonts.
+    pub fn set_mono_fonts(&mut self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
+        use crate::text::{Bytes, TextEngine};
+        let mut engine = match self.text.source() {
+            Some(source) => match TextEngine::new(source.clone()) {
+                Ok(engine) => engine,
+                Err(_) => return false,
+            },
+            None => TextEngine::approximate(),
+        };
+        let owned = |b: Vec<u8>| Bytes::Owned(b.into());
+        if engine.set_mono(owned(regular), bold.map(owned)).is_err() {
+            return false;
+        }
+        self.text = std::sync::Arc::new(engine);
+        self.lists.clear();
+        true
+    }
+
+    pub(crate) fn store_image(&mut self, name: String, png: Vec<u8>) {
+        if png.is_empty() && !self.images.contains_key(&name) {
+            return;
+        }
+        self.images_rev += 1;
+        self.images.insert(name, (self.images_rev, png));
+    }
+
+    /// Changes each time an image is put or removed (`Cx::put_image`): the host then asks `images_since`.
+    pub fn images_rev(&self) -> u32 {
+        self.images_rev
+    }
+
+    /// The run-time images put or removed after revision `rev` (0 = all), by name; empty bytes = removed.
+    pub fn images_since(&self, rev: u32) -> Vec<(String, Vec<u8>)> {
+        self.images
+            .iter()
+            .filter(|(_, (at, _))| *at > rev)
+            .map(|(name, (_, png))| (name.clone(), png.clone()))
+            .collect()
     }
 
     /// The host's device pixels per point (`UIScreen.scale`, Android's `density`). Optional: without
@@ -621,6 +669,7 @@ impl<A: App> Runtime<A> {
             blur: false,
             newline: false,
             focus: None,
+            images: Vec::new(),
             now: self.now(),
             busy_until: self.busy_until,
             calls: Vec::new(),

@@ -94,7 +94,8 @@ fn host_calls_in_status_is_zero_on_idle_frames_and_counts_a_burst_in_the_same_ca
                     return_key: HostReturnKey::Return,
                     dark: false,
                     back: false,
-                    calls: 0
+                    calls: 0,
+                    images_rev: 0
                 }
             );
         }

@@ -203,7 +203,8 @@ fn idle_frames_never_call_into_rust_beyond_the_one_status() {
                 return_key: HostReturnKey::Return,
                 dark: false,
                 back: false,
-                calls: 0
+                calls: 0,
+                images_rev: 0
             }
         );
     }

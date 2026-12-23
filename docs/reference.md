@@ -37,7 +37,11 @@
 | Native halves | `hosts/ios/RustCanvasPluginKit`, `hosts/android/rustcanvas-plugin-kit`; list = generated `RustCanvasPlugins.swift` / `.kt` |
 | Missing or mismatched half | Required plugin: one error screen (`screen: "PluginError"`, `plugin_problems`). Optional (`Plugin::requires`): marked `missing`, calls dropped and logged |
 
-Third-party plugins: [plugins.md](plugins.md).
+Third-party plugins: [plugins.md](plugins.md). In this repo, ready to add with `rustcanvas plugin add plugins/<name>`: [qr](../plugins/qr) (scan a code), [secure](../plugins/secure) (Keychain / Keystore), [biometric](../plugins/biometric) (Face ID, fingerprint), [push](../plugins/push) (APNs / FCM, sealed notes).
+
+## Images made at run time
+
+`cx.put_image(name, png) -> Option<(width, height)>` (PNG bytes; `None` = not a PNG, ignored) and `cx.remove_image(name)`. Draw with `ui.sprite(name, rect)` or `ui.image(name, rect, tint)`; putting the same name replaces the picture. Hosts fetch changes when `HostStatus.images_rev` moves (`UiApp::images_changed(since)`); `describe()["images"]` lists `{name: [w, h]}` and `screenshot` draws them.
 
 ## Native widgets
 
@@ -67,6 +71,10 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 **Font order:** `App::fonts()` (e.g. `include_bytes!`), `UiApp::set_fonts(..)`, (headless only) `<crate>/assets/fonts`. None: approximate (half size per character) and `describe()["text_metrics"]` = `"approximate"` (else `"font"`). Check it first when wrapping looks off.
 
 **Hosts** read the bundle (iOS: `.ttf`/`.otf` at root; Android: `assets/fonts/`; `*Bold*` = bold), call `UiApp::set_fonts` before the first frame, draw with that face (iOS `CTFontManagerRegisterFontsForURL` + `Font.custom`; Android `Typeface.createFromAsset`). `scaffold.sh` copies the counter's fonts. No file: system font, approximate metrics.
+
+**Code font.** `ui.code(s, rect, size, bold, color)` (one line, left, tabs = 4 spaces) and `ui.code_paragraph(s, rect, size, color) -> height` (wrapped). Measured with the code font: a bundled file whose name contains `Mono` (or `App`'s `FontSource::with_mono`, `UiApp::set_mono_fonts`), else fixed cells of 0.6 em and the system's monospaced face (iOS draws SF Mono scaled to fit them). In `DrawCmd::Text` code is a string that starts with `U+FDD0` (`draw::MONO_MARK`); hosts strip it. `text::measure_code`, `wrap_code`.
+
+**Emoji** are measured as wide as iOS draws them (CoreText's advances), so a box sized with `text::measure` fits on the phone. The headless PNG draws them as `□`.
 
 **Device differs:** glyph pixels, baseline (a fraction of a point); never re-wraps; SF / Roboto widths can be a few percent off. Trust PNG and `describe()` for wrapping, line count, heights.
 

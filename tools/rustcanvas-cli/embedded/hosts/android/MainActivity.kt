@@ -108,10 +108,12 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
     // Runs plugin calls (haptics, clipboard, ...) on the native side; see RustCanvasPlugins.kt (generated). Before the first scene().
     val context = LocalContext.current
     val plugins = remember { RustCanvasPluginHost(context as Activity, rustCanvasApp(app), rustCanvasPlugins, rustCanvasOmit) }
-    // Rust's bundled PNG icons, decoded once.
+    // Rust's bundled PNG icons, decoded once, plus the images the app made at run time (`Cx::put_image`).
     val images = remember {
-        app.images().associate { it.name to BitmapFactory.decodeByteArray(it.png, 0, it.png.size).asImageBitmap() }
+        HashMap(app.images().associate { it.name to BitmapFactory.decodeByteArray(it.png, 0, it.png.size).asImageBitmap() })
     }
+    // The `imagesRev` the run-time images were last read at.
+    val imagesRev = remember { uintArrayOf(0u) }
     // The project's font (assets/fonts), shared with Rust so it measures what is drawn here.
     val fonts = remember { loadFonts(context, app) }
     // One paint for all text: allocating one per text command per frame is what made frames slow.
@@ -185,6 +187,14 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
             if (status.returnKey != returnKey) returnKey = status.returnKey
             if (status.dark != dark) dark = status.dark
             if (status.back != canGoBack) canGoBack = status.back
+            if (status.imagesRev != imagesRev[0]) {
+                for (asset in app.imagesChanged(imagesRev[0])) {
+                    if (asset.png.isEmpty()) images.remove(asset.name)
+                    else BitmapFactory.decodeByteArray(asset.png, 0, asset.png.size)?.let { images[asset.name] = it.asImageBitmap() }
+                }
+                imagesRev[0] = status.imagesRev
+                frame++
+            }
             plugins.pump(status.calls) // zero on idle frames: no extra call into Rust
             ticking[0] = status.animating
             if (status.animating) {
@@ -309,7 +319,7 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
         if (!ticking[0]) view.post {
             val status = app.status()
             plugins.pump(status.calls)
-            if (status.animating) frame++
+            if (status.animating || status.imagesRev != imagesRev[0]) frame++
         }
     }
     // TalkBack: Rust's accessibility nodes as invisible semantic boxes over the canvas (Rust works in dp).
@@ -338,30 +348,34 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
 
 private fun HostEditor.toKit() = RustCanvasEditor(field, text, selStart.toInt(), selEnd.toInt())
 
-/** The project's regular and bold faces; the same pair Rust measures with. */
-class HostFonts(val regular: Typeface, val bold: Typeface)
+/** The faces to paint with: the project's (the same ones Rust measures with) or the system's. */
+class HostFonts(val regular: Typeface, val bold: Typeface, val mono: Typeface, val monoBold: Typeface)
 
 /**
- * Loads the font files in `assets/fonts` (a file named `*Bold*` is the bold face, one file serves for both:
- * the rule in `rustcanvas/src/text.rs`), hands their bytes to Rust and returns the faces to paint with. Null (system
- * font, Rust measures approximately) when there is no font or Rust cannot read it.
+ * Loads the font files in `assets/fonts` (a file named `*Mono*` is the code font, a file named `*Bold*` the bold face
+ * of its kind, one file serves for both: the rules in `rustcanvas/src/text.rs`), hands their bytes to Rust and returns
+ * the faces to paint with. Where there is no font or Rust cannot read it: the system face, measured approximately.
  */
-fun loadFonts(context: Context, app: UiApp): HostFonts? = try {
+fun loadFonts(context: Context, app: UiApp): HostFonts {
     val files = (context.assets.list("fonts") ?: emptyArray()).filter { it.endsWith(".ttf", true) || it.endsWith(".otf", true) }.sorted()
-    val boldFile = files.firstOrNull { it.contains("bold", true) }
-    val regularFile = files.firstOrNull { !it.contains("bold", true) } ?: files.firstOrNull()
-    if (regularFile == null) null else {
+    fun load(family: List<String>, set: (ByteArray, ByteArray?) -> Boolean): Pair<Typeface, Typeface>? = try {
+        val boldFile = family.firstOrNull { it.contains("bold", true) }
+        val regularFile = family.firstOrNull { !it.contains("bold", true) } ?: family.firstOrNull()
         fun bytes(name: String) = context.assets.open("fonts/$name").use { it.readBytes() }
-        if (!app.setFonts(bytes(regularFile), boldFile?.let { bytes(it) })) null else {
+        if (regularFile == null || !set(bytes(regularFile), boldFile?.let { bytes(it) })) null else {
             val regular = Typeface.createFromAsset(context.assets, "fonts/$regularFile")
-            HostFonts(regular, boldFile?.let { Typeface.createFromAsset(context.assets, "fonts/$it") } ?: regular)
+            regular to (boldFile?.let { Typeface.createFromAsset(context.assets, "fonts/$it") } ?: regular)
         }
+    } catch (e: Exception) {
+        null
     }
-} catch (e: Exception) {
-    null
+    val (mono, text) = files.partition { it.contains("mono", true) }
+    val t = load(text) { r, b -> app.setFonts(r, b) } ?: (Typeface.DEFAULT to Typeface.DEFAULT_BOLD)
+    val m = load(mono) { r, b -> app.setMonoFonts(r, b) } ?: (Typeface.MONOSPACE to Typeface.create(Typeface.MONOSPACE, Typeface.BOLD))
+    return HostFonts(t.first, t.second, m.first, m.second)
 }
 
-private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitmap>, paint: android.graphics.Paint, fonts: HostFonts?, natives: MutableList<RustCanvasSlot>) {
+private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitmap>, paint: android.graphics.Paint, fonts: HostFonts, natives: MutableList<RustCanvasSlot>) {
     when (cmd) {
         // A real view, placed by `plugins.place`; the placeholder was drawn by the commands before it.
         is DrawCmd.Native -> natives.add(RustCanvasSlot(cmd.id, cmd.ns, cmd.kind, cmd.x, cmd.y, cmd.w, cmd.h, cmd.vx, cmd.vy, cmd.vw, cmd.vh, cmd.radius, cmd.alpha, cmd.live, cmd.interactive))
@@ -436,6 +450,8 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
             }
         }
         is DrawCmd.Text -> drawIntoCanvas { canvas ->
+            // Code (`Ui::code`) is text that starts with U+FDD0, a noncharacter no real text holds.
+            val code = cmd.text.startsWith('\uFDD0')
             paint.apply {
                 color = cmd.color.toInt()
                 textSize = cmd.size * d
@@ -444,8 +460,8 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
                     TextAlign.LEFT -> android.graphics.Paint.Align.LEFT
                     TextAlign.RIGHT -> android.graphics.Paint.Align.RIGHT
                 }
-                typeface = if (fonts != null) (if (cmd.bold) fonts.bold else fonts.regular)
-                    else if (cmd.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                typeface = if (code) (if (cmd.bold) fonts.monoBold else fonts.mono)
+                    else if (cmd.bold) fonts.bold else fonts.regular
             }
             // Center the glyphs vertically in the box.
             val baseline = (cmd.y + cmd.h / 2) * d - (paint.ascent() + paint.descent()) / 2
@@ -454,7 +470,7 @@ private fun DrawScope.draw(cmd: DrawCmd, d: Float, images: Map<String, ImageBitm
                 TextAlign.LEFT -> cmd.x
                 TextAlign.RIGHT -> cmd.x + cmd.w
             }
-            canvas.nativeCanvas.drawText(cmd.text, anchorX * d, baseline, paint)
+            canvas.nativeCanvas.drawText(if (code) cmd.text.substring(1) else cmd.text, anchorX * d, baseline, paint)
         }
     }
 }
@@ -481,7 +497,7 @@ private fun bounds(cmd: DrawCmd, d: Float): Rect? = when (cmd) {
  * into a GPU layer with a Gaussian `RenderEffect` (API 31+), the layer is drawn through the rounded rect, then the tint and the rim.
  * Below API 31 the fallback colour is painted instead. Same look as the iOS host (`ContentView.drawBackdrop`).
  */
-private fun DrawScope.drawBackdrop(cmd: DrawCmd.Backdrop, cmds: List<DrawCmd>, upTo: Int, d: Float, images: Map<String, ImageBitmap>, paint: android.graphics.Paint, fonts: HostFonts?, layer: GraphicsLayer) {
+private fun DrawScope.drawBackdrop(cmd: DrawCmd.Backdrop, cmds: List<DrawCmd>, upTo: Int, d: Float, images: Map<String, ImageBitmap>, paint: android.graphics.Paint, fonts: HostFonts, layer: GraphicsLayer) {
     fun argb(v: UInt) = Color(v.toLong() and 0xFFFFFFFFL)
     val rect = Rect(cmd.x * d, cmd.y * d, (cmd.x + cmd.w) * d, (cmd.y + cmd.h) * d)
     val shape = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(cmd.radius * d))) }

@@ -1158,6 +1158,33 @@ impl<A: Clone + PartialEq> Ui<A> {
             .fold(self.viewport, |b, c| b.intersect(c).unwrap_or_default())
     }
 
+    /// One line in the code font (`App::fonts().with_mono(..)`, else the platform's monospace), left aligned.
+    /// A tab draws as four spaces. No accessibility node: use `code_paragraph` for text a reader should hear.
+    pub fn code(&mut self, s: &str, r: Rect, size: f32, bold: bool, color: Argb) {
+        let text = format!("{}{}", crate::draw::MONO_MARK, s.replace('\t', "    "));
+        self.text(text, r, size, bold, color, TextAlign::Left);
+    }
+
+    /// `paragraph` in the code font: wrapped to the rect, one accessibility node with the whole text.
+    /// Returns the height used.
+    pub fn code_paragraph(&mut self, s: &str, r: Rect, size: f32, color: Argb) -> f32 {
+        let lh = size * LINE_HEIGHT;
+        let spaced = s.replace('\t', "    ");
+        let lines = crate::text::wrap_code(&spaced, r.w, size, false);
+        for (i, line) in lines.iter().enumerate() {
+            let at = Rect::new(r.x, r.y + i as f32 * lh, r.w, lh);
+            self.code(line, at, size, false, color);
+        }
+        let height = lines.len() as f32 * lh;
+        if !s.is_empty() {
+            let mut n = Node::new(Role::Text, Rect::new(r.x, r.y, r.w, height));
+            n.label = Some(s.to_string());
+            n.lines = Some(lines.len() as u32);
+            self.nodes.push(n);
+        }
+        height
+    }
+
     pub fn label(&mut self, s: &str, r: Rect, size: f32, bold: bool) {
         let c = self.theme.text;
         self.text(s, r, size, bold, c, TextAlign::Left);

@@ -29,6 +29,8 @@ pub struct Cx {
     pub(crate) newline: bool,
     /// The field the app asked to focus (see `focus_field`).
     pub(crate) focus: Option<String>,
+    /// Images put or removed during this callback (`put_image`), in order; empty bytes remove.
+    pub(crate) images: Vec<(String, Vec<u8>)>,
 }
 
 impl Cx {
@@ -42,7 +44,22 @@ impl Cx {
             blur: false,
             newline: false,
             focus: None,
+            images: Vec::new(),
         }
+    }
+
+    /// An image made while the app runs (a downloaded PNG, a rendered chart), drawn by name with `ui.sprite`
+    /// or `ui.image` like a bundled one. Returns its size in pixels, `None` (and nothing changes) if the bytes are
+    /// not a PNG. The same name again replaces it. Use names no bundled image has.
+    pub fn put_image(&mut self, name: impl Into<String>, png: Vec<u8>) -> Option<(u32, u32)> {
+        let size = crate::draw::png_size(&png)?;
+        self.images.push((name.into(), png));
+        Some(size)
+    }
+
+    /// Forgets a `put_image` image, so the host can free it.
+    pub fn remove_image(&mut self, name: impl Into<String>) {
+        self.images.push((name.into(), Vec::new()));
     }
 
     /// Something animates for the next `ms`: hosts keep drawing frames until then.
