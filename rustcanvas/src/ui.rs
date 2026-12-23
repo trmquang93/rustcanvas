@@ -87,6 +87,19 @@ impl Default for SpriteOpts {
     }
 }
 
+/// Options for [`Ui::path`]. The default is an open path with neither fill nor stroke: set at least one colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PathOpts {
+    /// Stroke the edge from the last point back to the first too.
+    pub closed: bool,
+    /// Colour of the inside (non-zero winding, as if closed); alpha 0 = none.
+    pub fill: Argb,
+    /// Colour of the outline, painted over the fill and centered on the points; alpha 0 = none.
+    pub stroke: Argb,
+    /// Outline thickness in points, round joins and caps.
+    pub width: f32,
+}
+
 /// What a tappable region does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target<A> {
@@ -309,6 +322,8 @@ pub struct Ui<A> {
     pub scroll_snaps: HashMap<String, f32>,
     /// See `scroll_dismisses_keyboard`.
     pub keyboard_scrolls: Vec<String>,
+    /// See `follow_end`.
+    pub follow_ends: Vec<String>,
     /// Row heights of the variable-height lists, handed in and out by the runtime.
     pub lists: HashMap<String, ListMeasure>,
     /// Offset corrections a list made this frame (it measured a row above the viewport top): the
@@ -371,6 +386,7 @@ impl<A: Clone + PartialEq> Ui<A> {
             scroll_offsets: HashMap::new(),
             scroll_snaps: HashMap::new(),
             keyboard_scrolls: Vec::new(),
+            follow_ends: Vec::new(),
             lists: HashMap::new(),
             scroll_shifts: HashMap::new(),
             fields: Vec::new(),
@@ -780,6 +796,22 @@ impl<A: Clone + PartialEq> Ui<A> {
         });
     }
 
+    /// A filled and / or outlined shape through `points` (terrain, a drawn stroke, a chart): one command however
+    /// many points, so a translucent stroke does not darken at its joints like a chain of `line`s.
+    /// Fewer than two points draw nothing.
+    pub fn path(&mut self, points: &[(f32, f32)], o: PathOpts) {
+        if points.len() < 2 {
+            return;
+        }
+        self.cmds.push(DrawCmd::Path {
+            points: points.iter().map(|p| [p.0, p.1]).collect(),
+            closed: o.closed,
+            fill: o.fill,
+            stroke: o.stroke,
+            width: o.width,
+        });
+    }
+
     // ---- native views -------------------------------------------------------------------------
 
     /// Places a native view (a map, a video surface, a web view) at `r`: a plugin's `ns` and view
@@ -993,6 +1025,19 @@ impl<A: Clone + PartialEq> Ui<A> {
                     *y2 += dy;
                     *color = with_alpha(*color, alpha);
                 }
+                DrawCmd::Path {
+                    points,
+                    fill,
+                    stroke,
+                    ..
+                } => {
+                    for p in points {
+                        p[0] += dx;
+                        p[1] += dy;
+                    }
+                    *fill = with_alpha(*fill, alpha);
+                    *stroke = with_alpha(*stroke, alpha);
+                }
                 DrawCmd::PushClip { x, y, .. } => {
                     *x += dx;
                     *y += dy;
@@ -1114,6 +1159,33 @@ impl<A: Clone + PartialEq> Ui<A> {
         self.clips
             .iter()
             .fold(self.viewport, |b, c| b.intersect(c).unwrap_or_default())
+    }
+
+    /// One line in the code font (`App::fonts().with_mono(..)`, else the platform's monospace), left aligned.
+    /// A tab draws as four spaces. No accessibility node: use `code_paragraph` for text a reader should hear.
+    pub fn code(&mut self, s: &str, r: Rect, size: f32, bold: bool, color: Argb) {
+        let text = format!("{}{}", crate::draw::MONO_MARK, s.replace('\t', "    "));
+        self.text(text, r, size, bold, color, TextAlign::Left);
+    }
+
+    /// `paragraph` in the code font: wrapped to the rect, one accessibility node with the whole text.
+    /// Returns the height used.
+    pub fn code_paragraph(&mut self, s: &str, r: Rect, size: f32, color: Argb) -> f32 {
+        let lh = size * LINE_HEIGHT;
+        let spaced = s.replace('\t', "    ");
+        let lines = crate::text::wrap_code(&spaced, r.w, size, false);
+        for (i, line) in lines.iter().enumerate() {
+            let at = Rect::new(r.x, r.y + i as f32 * lh, r.w, lh);
+            self.code(line, at, size, false, color);
+        }
+        let height = lines.len() as f32 * lh;
+        if !s.is_empty() {
+            let mut n = Node::new(Role::Text, Rect::new(r.x, r.y, r.w, height));
+            n.label = Some(s.to_string());
+            n.lines = Some(lines.len() as u32);
+            self.nodes.push(n);
+        }
+        height
     }
 
     pub fn label(&mut self, s: &str, r: Rect, size: f32, bold: bool) {
@@ -1625,6 +1697,13 @@ impl<A: Clone + PartialEq> Ui<A> {
     /// (`.scrollDismissesKeyboard(.interactively)`, without the keyboard following the finger).
     pub fn scroll_dismisses_keyboard(&mut self, id: &str) {
         self.keyboard_scrolls.push(id.to_string());
+    }
+
+    /// The vertical area `id` (drawn this frame) stays at its end: it opens there, and while it rests there,
+    /// content that grows (or a viewport that shrinks, as when the keyboard comes up) keeps the end in view. A
+    /// reader who scrolled up is left where they are. A chat or a log.
+    pub fn follow_end(&mut self, id: &str) {
+        self.follow_ends.push(id.to_string());
     }
 
     /// A vertically scrolling, clipped area. Lay content out inside the rect handed to `content`
@@ -2159,6 +2238,41 @@ mod tests {
             panic!()
         };
         assert_eq!(color >> 24, 0x80);
+    }
+
+    #[test]
+    fn a_path_is_one_command_that_moves_and_fades_with_its_group_and_bounds_its_stroke() {
+        let mut ui = plain_ui();
+        let m = ui.snapshot();
+        let o = PathOpts {
+            closed: true,
+            fill: 0xFF11_2233,
+            stroke: 0xFF00_0000,
+            width: 4.0,
+        };
+        ui.path(&[(1.0, 1.0)], o);
+        assert!(ui.cmds.is_empty(), "one point is no path");
+        ui.path(&[(10.0, 10.0), (30.0, 10.0), (20.0, 40.0)], o);
+        assert_eq!(ui.cmds.len(), 1);
+        assert_eq!(
+            ui.cmds[0].bounds(),
+            Some(Rect::new(8.0, 8.0, 24.0, 34.0)),
+            "the points grown by half the stroke"
+        );
+        ui.shift_since(m, 100.0);
+        ui.transform_since(0, 0.0, 5.0, 0.5);
+        let DrawCmd::Path {
+            points,
+            fill,
+            stroke,
+            closed: true,
+            width: 4.0,
+        } = &ui.cmds[0]
+        else {
+            panic!("{:?}", ui.cmds[0])
+        };
+        assert_eq!(points, &[[110.0, 15.0], [130.0, 15.0], [120.0, 45.0]]);
+        assert_eq!((fill >> 24, stroke >> 24), (0x80, 0x80));
     }
 
     #[test]

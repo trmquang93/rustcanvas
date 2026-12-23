@@ -111,7 +111,7 @@ Inbox: `<data dir>/agent-in.txt` in, `agent-out.txt` out (about 250 ms poll; wai
 - Android `run-as` needs the Debug APK (`./gradlew :app:assembleDebug --offline`).
 - Emulator sim-pool cannot boot: `emulator -avd <name> -no-window -no-audio -gpu swiftshader_indirect`.
 
-**Hosts:** `bench/scripts/make-rustcanvas-host.sh <app>` then `build-rustcanvas-host.sh <app> [ios|android|both]`. App: `todo`, `game2048`, `counter`, `gestures`, `sprites`, `plugin_demo`, `native_widget`, `native`. Output `.cache/bench/<app>/`; bundle `io.github.trmquang93.rustcanvas.bench.<crate, no underscores>`. Debug: `xcodegen generate` + `xcodebuild -configuration Debug -sdk iphonesimulator ...`; `./gradlew :app:assembleDebug --offline`.
+**Hosts:** `bench/scripts/make-rustcanvas-host.sh <app>` then `build-rustcanvas-host.sh <app> [ios|android|both]`. App: `todo`, `game2048`, `counter`, `gestures`, `sprites`, `plugin_demo`, `native_widget`, `native`, `text_input`. Output `.cache/bench/<app>/`; bundle `io.github.trmquang93.rustcanvas.bench.<crate, no underscores>`. Debug: `xcodegen generate` + `xcodebuild -configuration Debug -sdk iphonesimulator ...`; `./gradlew :app:assembleDebug --offline`.
 
 **Logs** (every take, call, deliver; idle = silent):
 - iOS: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem == "io.github.trmquang93.rustcanvas"'`
@@ -131,6 +131,11 @@ Inbox: `<data dir>/agent-in.txt` in, `agent-out.txt` out (about 250 ms poll; wai
   - Bubble tap: sim-eyes `tap_at` at its centre / `adb shell input tap`.
   - Finger (`Pad` of `selection_gestures.rs`), iOS (no `simctl` touch; launch `-rustCanvasA11y 1`): sim-eyes `long_press` on the paragraph (selects the centre word), `drag` with `hold_ms` (hold-extend), `swipe` between raw points for a handle (knobs are not elements); `record` start/stop gives a contact sheet.
   - Finger, Android: `adb shell input swipe x y x y 800` = long press. `input draganddrop` moves too early (press dies); use `input motionevent DOWN x y; sleep 0.9; input motionevent MOVE x y ..; input motionevent UP x y`.
+
+**Vietnamese typing** (host `text_input`):
+- iOS simulator: `simctl spawn <udid> defaults write -g AppleKeyboards -array "vi_VN-Telex@sw=QWERTY;hw=Automatic" "en_US@sw=QWERTY;hw=Automatic"` and `... -g AppleKeyboardsExpanded -int 1` (without it the list is ignored), relaunch, tap the soft keys (`axe tap`). Injected text skips the input method and proves nothing. VNI: `vi_VN-VNI@sw=QWERTY-Numbers;hw=Automatic`, keys `d9uo7c5 nghie6ng d9uo72ng`.
+- Android: Gboard settings, Languages, Add keyboard, "Tiếng Việt"; tap the soft keys (`adb shell input tap`); `input text` skips the input method.
+- Pass: `dduwowcj nghieeng dduwowngf` gives "được nghiêng đường"; `select note 8 8` (after "được"), then `s`, gives "đước".
 
 **Plugin channel:** host `plugin_demo`, Debug builds, watch logs. `swift test` in `hosts/ios/RustCanvasPluginKit` runs host tests on macOS.
 

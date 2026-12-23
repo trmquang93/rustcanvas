@@ -2,7 +2,7 @@
 //! Everything is derived from the same frame the user sees, so an action is only listed if its
 //! widget is really on screen and tappable, and text that is scrolled out of view is not listed.
 use crate::app::App;
-use crate::draw::{Dir, DrawCmd, Key, Phase};
+use crate::draw::{png_size, split_mono, Dir, DrawCmd, Key, Phase};
 use crate::geom::Rect;
 use crate::gesture::LONG_PRESS_MS;
 use crate::runtime::Runtime;
@@ -121,7 +121,9 @@ impl<A: App> Runtime<A> {
         let texts: Vec<&str> = seen
             .iter()
             .filter_map(|c| match c {
-                DrawCmd::Text { text, color, .. } if color >> 24 >= 0x30 => Some(text.as_str()),
+                DrawCmd::Text { text, color, .. } if color >> 24 >= 0x30 => {
+                    Some(split_mono(text).1)
+                }
                 _ => None,
             })
             .collect();
@@ -130,7 +132,9 @@ impl<A: App> Runtime<A> {
                 .find_map(|c| match c {
                     DrawCmd::Text {
                         text, x, y, w, h, ..
-                    } if r.contains(x + w / 2.0, y + h / 2.0) => Some(text.clone()),
+                    } if r.contains(x + w / 2.0, y + h / 2.0) => {
+                        Some(split_mono(text).1.to_string())
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| id.to_string())
@@ -231,6 +235,15 @@ impl<A: App> Runtime<A> {
         });
         if blocked {
             out["plugin_problems"] = json!(self.host.blocking());
+        }
+        // Images made at run time (`Cx::put_image`), with their pixel sizes.
+        let images: serde_json::Map<String, Value> = self
+            .images_since(0)
+            .into_iter()
+            .filter_map(|(name, png)| png_size(&png).map(|(w, h)| (name, json!([w, h]))))
+            .collect();
+        if !images.is_empty() {
+            out["images"] = Value::Object(images);
         }
         if !self.native_warnings.is_empty() {
             out["native_warnings"] = json!(self.native_warnings);

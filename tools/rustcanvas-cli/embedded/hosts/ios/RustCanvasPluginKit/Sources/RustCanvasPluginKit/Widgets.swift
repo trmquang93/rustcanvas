@@ -91,6 +91,7 @@ public final class RustCanvasNativeLayer: UIView {
             self.widget = widget
             outer.clipsToBounds = true
             inner.layer.masksToBounds = true
+            widget.view.frame = inner.bounds  // a view that comes with its own size (an ad banner) must not keep the difference
             widget.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             inner.addSubview(widget.view)
             outer.addSubview(inner)

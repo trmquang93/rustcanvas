@@ -2,6 +2,34 @@
 
 Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned independently (see [docs/publishing.md](docs/publishing.md)). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/) (below 1.0 a breaking change is a minor bump).
 
+## [Unreleased]
+
+### Added
+- Plugins `plugins/qr`, `plugins/secure`, `plugins/biometric`, `plugins/push`: QR scanning, Keychain / Keystore, Face ID and fingerprint, APNs / FCM with notes the server cannot read (ChaCha20-Poly1305, opened by the notification service extension on iOS).
+- Images made at run time: `Cx::put_image` / `remove_image`, `HostStatus.images_rev`, `UiApp::images_changed`.
+- `Ui::follow_end(id)` (an area that stays at its end, as a chat does), `Cx::scroll_to_end(id)` and `Cx::scroll_by(id, dy)`.
+- Fix (iOS host): a frame asked for while nothing moves (a plugin's answer, a waker) is painted at once, not at the next touch. Apps made before this: copy the `revision` lines into their `ContentView.swift`.
+- A code font: `Ui::code`, `Ui::code_paragraph`, `FontSource::with_mono`, `UiApp::set_mono_fonts`; a bundled `*Mono*` font file is it.
+- Emoji are measured as wide as the phone draws them.
+- `Ui::path(points, PathOpts { closed, fill, stroke, width })` and `DrawCmd::Path`: a polygon or polyline of any length as one command, filled and / or stroked with round joins and caps. `Ui::line` draws one segment, so a translucent stroke made of many darkened at every joint and a filled concave shape was not possible at all. Example: `examples/sprites`.
+
+- `Env::mailbox` (`Mailbox::post(PluginEvent)`): a thread of the app (a socket, a download) sends the app events; they reach `App::on_host` at the next frame, and the host is woken to draw it. Nothing but a touch, a timer or a plugin could cause a repaint before. Hosts register with `UiApp::set_waker`.
+- `Runtime::editor()`, `editor_rev()` and `edit_text(field, text, selection)` (`UiApp::editor`, `edit_text`, `HostStatus.editor_rev`): the platform keyboard sees the focused field's text and selection and edits it in place.
+- Plugin kits: `RustCanvasTextModel` + `RustCanvasTextInputView` (iOS, `UITextInput` with marked text) and `RustCanvasTextInput` (Android, a real `Editable`).
+
+- `Runtime::screenshot_now(scale)` (feature `render`): a picture of this very moment. `screenshot` first skips 10 s so that animations are over, which a real-time app cannot use (its game runs on).
+
+### Fixed
+- With a screen reader on, a tap stays a tap and animations run: building the accessibility tree for the host (`UiApp::accessibility`) moved the app clock 10 s at every draw, so a finger that was still down became a long press. New `Runtime::accessibility_now`; `Runtime::accessibility` (tests, agents) still settles first.
+- Typing Vietnamese (and any other composed text). Android: Gboard's Telex lost every accent ("được" came out "duoc") and `deleteSurroundingText` removed characters it was not asked to. iOS: after the caret moved, the keyboard went on composing the word it had left ("được" + s gave "đớng"). Both keyboards now edit the field's real text, also in the middle of it; a field the app clears while a word is being composed stays clear.
+- Hosts: an animation that `view()` declares while it is drawn (`animate_until`) starts by itself and survives a stalled main thread, whatever its horizon. The hosts read the status before that draw, so an app that always moves stood still until the next touch: from its first frame (Android), or after a stall longer than its horizon (both). Two parts: the status the hosts ask (`UiApp::status` / `is_animating`, `Runtime::wants_frame`) stays true until a frame has been built at or after the declared time, whatever the clock says, and a host at rest asks again after each draw instead of after a delay. `Runtime::is_animating` (tests, agents) is unchanged. Copy the hosts from this release.
+- iOS plugin kit: a widget whose view already has a size (an ad banner) fills its slot instead of keeping that size as an offset.
+- A button drawn on top of a `Kinds::GRAB` region keeps its touch. The region claimed every touch-down inside it, so a full-screen drawing surface made every button over it dead. A `GRAB` region still wins over widgets drawn before it.
+
+### Changed
+- The UniFFI `DrawCmd` has the `Path` variant and `HostStatus` has `editor_rev` and `images_rev`: use the hosts and plugin kits from this release together (the hosts use the kits' text input). Code that builds a `HostStatus` literal (tests) needs the new fields.
+- Hosts forward every touch sample, not only the newest per frame (iOS `coalescedTouches`, Android `historical`), so a fast freehand stroke stays a curve instead of a few straight segments. More `touch` calls while a finger moves; the ABI is unchanged.
+
 ## [0.2.0]
 
 ### Added

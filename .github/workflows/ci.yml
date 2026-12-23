@@ -111,4 +111,4 @@ jobs:
           cp -R hosts/android/rustcanvas-plugin-kit/. "$kit/"
           cp -R scripts/kit-overlay/android/gradle scripts/kit-overlay/android/gradlew scripts/kit-overlay/android/settings.gradle.kts "$kit/"
           cd "$kit"
-          ./gradlew --no-daemon assembleDebug
+          ./gradlew --no-daemon assembleDebug testDebugUnitTest

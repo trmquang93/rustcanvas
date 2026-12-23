@@ -1,0 +1,30 @@
+# The one manifest of this plugin. `rustcanvas plugin add` reads it to wire the Rust, Swift and Kotlin halves into an app;
+# `rustcanvas plugin publish` keeps all halves at the one `version` below. Never needs editing by hand except the notes marked "edit".
+
+[plugin]
+name = "rustcanvas-plugin-biometric"                  # crate name (Cargo package)
+ns = "biometric"                      # namespace of every call and event; equal in the Rust, Swift and Kotlin halves
+api = 1                            # wire version: bump when ops or json change; all halves must agree
+version = "0.1.0"                  # crate = Swift package tag (v<version>) = Maven version
+requires_rustcanvas_api = 1              # the lowest rustcanvas PLUGIN_API this plugin works with
+description = "Face ID, Touch ID and Android biometrics"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/trmquang93/rustcanvas"   # the Swift package is fetched from here by tag
+
+[rust]
+constructor = "rustcanvas_plugin_biometric::Biometric::new()"   # what `rustcanvas plugin add` puts in `.with(..)`
+
+[ios]                              # delete this section for a plugin without a Swift half
+package = "RustCanvasBiometric"          # Swift package, product and module name (Package.swift at the repo root)
+class = "BiometricPlugin"
+plist = { NSFaceIDUsageDescription = "Confirm it is you before an answer is sent" }
+
+[android]                          # delete this section for a plugin without a Kotlin half
+group = "io.github.trmquang93"                # Maven group id (Maven Central needs a namespace you own: io.github.<user> or a domain)
+artifact = "rustcanvas-biometric"
+module = "android"                 # folder of the Gradle library module
+class = "io.github.trmquang93.biometric.BiometricPlugin"
+permissions = ["android.permission.USE_BIOMETRIC"]
+# For --maven github, uncomment: the consumer's Maven repo line. `plugin publish` does NOT check it against where the upload goes
+# (https://maven.pkg.github.com/<owner>/<repo> of `[plugin] repository`), so keep the two in step by hand.
+# repository = "https://maven.pkg.github.com/trmquang93/rustcanvas-plugin-biometric"

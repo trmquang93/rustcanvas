@@ -2,7 +2,7 @@
 //! animation state. Hosts talk to this (through the `host!` bindings) and nothing else.
 use crate::a11y::{Live, Node};
 use crate::anim::Clock;
-use crate::app::{App, Cx, Env};
+use crate::app::{App, Cx, Env, ScrollRequest};
 use crate::draw::{Dir, DrawCmd, Edit, Input, Key, Phase};
 use crate::geom::{Insets, Rect};
 use crate::gesture::{
@@ -159,7 +159,8 @@ enum Rival {
 ///    (vertical on a tie). The innermost recognizer under the touch that can move that way claims
 ///    the sequence: a scroll area that scrolls on that axis and has room to move, or a `DRAG`
 ///    gesture region (any axis; it is innermost against a scroll area when its rect is smaller, a
-///    tie goes to the region). A `GRAB` region claims at touch-down instead, before any of this. The tap is cancelled (no press look, no tap on
+///    tie goes to the region). A `GRAB` region claims at touch-down instead, before any of this, unless a widget
+///    drawn after it (on top of it) is under the finger: that touch belongs to the widget. The tap is cancelled (no press look, no tap on
 ///    release) and the area keeps the sequence, locked to its axis, even if the finger turns.
 /// 3. If no area scrolls that way and the touch began on empty space of an app that handles swipes,
 ///    the **swipe** claims it.
@@ -378,6 +379,8 @@ pub struct Runtime<A: App> {
     pub(crate) keyboard: f32,
     pub clock: Clock,
     pub(crate) busy_until: u64,
+    /// The time of the last frame built: a horizon beyond it has not been painted through yet.
+    drawn_at: u64,
     drag: Option<Drag<A::Action>>,
     /// Touch id of the finger `drag` follows (`touch`; `pointer` is id 0).
     primary: Option<u32>,
@@ -394,6 +397,8 @@ pub struct Runtime<A: App> {
     snaps: HashMap<String, f32>,
     /// Scroll areas that hide the keyboard when a drag reaches it (`Ui::scroll_dismisses_keyboard`).
     keyboard_scrolls: Vec<String>,
+    /// The `follow_end` areas of the last frame, each with the longest offset it had then.
+    follow: HashMap<String, f32>,
     /// The focused field has to be scrolled above the keyboard (see `reveal_focus`).
     reveal: bool,
     /// The field that had focus in the last frame, to see it change.
@@ -402,6 +407,9 @@ pub struct Runtime<A: App> {
     pub(crate) text: std::sync::Arc<crate::text::TextEngine>,
     /// Atlas frames by name (`App::atlases`), so sprites that name one are pointed at their atlas.
     atlas_frames: crate::draw::FrameIndex,
+    /// `Cx::put_image` images by name with the revision that set them; empty bytes = removed.
+    images: BTreeMap<String, (u32, Vec<u8>)>,
+    images_rev: u32,
     /// Row heights of the variable-height lists (`Ui::list_var`), kept between frames.
     lists: HashMap<String, ListMeasure>,
     /// Device pixels per point, if the host said (1 = unknown).
@@ -422,6 +430,9 @@ pub struct Runtime<A: App> {
     pub(crate) caret: Option<Caret>,
     /// The caret field's value as the last frame showed it (what a paste reply edits).
     caret_value: String,
+    /// The focused field as the last frame left it, for the host's input method (see `editor`).
+    editor: Option<Editor>,
+    editor_rev: u32,
     /// The clipboard read a field asked for: its token and the field.
     pub(crate) paste_for: Option<(crate::plugin::Token, String)>,
     /// What is wrong with the native slots of the current frame (see `native_overdraw`); shown by
@@ -463,10 +474,38 @@ enum SelDrag {
     Handle { fixed: usize, off: (f32, f32) },
 }
 
+/// The focused text field as a platform input method sees it (`Runtime::editor`). `selection` is in bytes, empty = a caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Editor {
+    pub field: String,
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+/// The one replacement that turns `old` into `new`: bytes `start..end` of `old` become the returned text.
+fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+    let same = |a: &(char, char)| a.0 == a.1;
+    let start: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let tail: usize = old[start..]
+        .chars()
+        .rev()
+        .zip(new[start..].chars().rev())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    (start, old.len() - tail, &new[start..new.len() - tail])
+}
+
 impl<A: App> Runtime<A> {
     pub fn new(data_dir: &str) -> Self {
         let env = Env {
             data_dir: data_dir.to_string(),
+            mailbox: Default::default(),
         };
         Runtime {
             host: Host::new::<A>(&env),
@@ -478,6 +517,7 @@ impl<A: App> Runtime<A> {
             keyboard: 0.0,
             clock: Clock::default(),
             busy_until: 0,
+            drawn_at: 0,
             drag: None,
             primary: None,
             pinch: None,
@@ -487,6 +527,7 @@ impl<A: App> Runtime<A> {
             geoms: HashMap::new(),
             snaps: HashMap::new(),
             keyboard_scrolls: Vec::new(),
+            follow: HashMap::new(),
             reveal: false,
             last_focus: None,
             lists: HashMap::new(),
@@ -496,6 +537,8 @@ impl<A: App> Runtime<A> {
             selection: None,
             caret: None,
             caret_value: String::new(),
+            editor: None,
+            editor_rev: 0,
             paste_for: None,
             sel_drag: None,
             sel_cache: None,
@@ -505,6 +548,8 @@ impl<A: App> Runtime<A> {
             native_errors: BTreeMap::new(),
             text: std::sync::Arc::new(crate::text::TextEngine::for_app::<A>()),
             atlas_frames: crate::draw::frame_index(&A::atlases()),
+            images: BTreeMap::new(),
+            images_rev: 0,
         }
     }
 
@@ -513,13 +558,56 @@ impl<A: App> Runtime<A> {
     /// heights of variable-height lists are dropped, since they were measured with the old font.
     pub fn set_fonts(&mut self, source: crate::text::FontSource) -> bool {
         match crate::text::TextEngine::new(source) {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                engine.keep_mono(&self.text);
                 self.text = std::sync::Arc::new(engine);
                 self.lists.clear();
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Measure and draw code text (`Ui::code`) with these files (a host that bundles the project's code font).
+    /// False, changing nothing, if they are not readable fonts.
+    pub fn set_mono_fonts(&mut self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
+        use crate::text::{Bytes, TextEngine};
+        let mut engine = match self.text.source() {
+            Some(source) => match TextEngine::new(source.clone()) {
+                Ok(engine) => engine,
+                Err(_) => return false,
+            },
+            None => TextEngine::approximate(),
+        };
+        let owned = |b: Vec<u8>| Bytes::Owned(b.into());
+        if engine.set_mono(owned(regular), bold.map(owned)).is_err() {
+            return false;
+        }
+        self.text = std::sync::Arc::new(engine);
+        self.lists.clear();
+        true
+    }
+
+    pub(crate) fn store_image(&mut self, name: String, png: Vec<u8>) {
+        if png.is_empty() && !self.images.contains_key(&name) {
+            return;
+        }
+        self.images_rev += 1;
+        self.images.insert(name, (self.images_rev, png));
+    }
+
+    /// Changes each time an image is put or removed (`Cx::put_image`): the host then asks `images_since`.
+    pub fn images_rev(&self) -> u32 {
+        self.images_rev
+    }
+
+    /// The run-time images put or removed after revision `rev` (0 = all), by name; empty bytes = removed.
+    pub fn images_since(&self, rev: u32) -> Vec<(String, Vec<u8>)> {
+        self.images
+            .iter()
+            .filter(|(_, (at, _))| *at > rev)
+            .map(|(name, (_, png))| (name.clone(), png.clone()))
+            .collect()
     }
 
     /// The host's device pixels per point (`UIScreen.scale`, Android's `density`). Optional: without
@@ -561,9 +649,17 @@ impl<A: App> Runtime<A> {
         self.clock.now()
     }
 
-    /// True while something is moving: the host keeps requesting frames until this is false.
+    /// True while something is moving on the app clock (what tests and agents ask).
     pub fn is_animating(&self) -> bool {
         self.now() < self.busy_until || self.host.has_events()
+    }
+
+    /// What a host asks: true until a frame has been built at or after the declared horizon, whatever the clock says.
+    /// A host that stalls (a busy main thread, a slow first paint, a stop in a debugger) longer than the horizon still
+    /// draws the next frame, where an app that declares it again keeps moving and one that does not shows its end state.
+    /// Asking `is_animating` there would answer "no" and the host would stop for good.
+    pub fn wants_frame(&self) -> bool {
+        self.drawn_at < self.busy_until || self.host.has_events()
     }
 
     /// Fast-forwards every animation (agents and tests; results are always the settled state).
@@ -576,9 +672,11 @@ impl<A: App> Runtime<A> {
             blur: false,
             newline: false,
             focus: None,
+            images: Vec::new(),
             now: self.now(),
             busy_until: self.busy_until,
             calls: Vec::new(),
+            scrolls: Vec::new(),
             next_token: self.host.next_token,
         }
     }
@@ -982,6 +1080,7 @@ impl<A: App> Runtime<A> {
 
     fn build_frame(&mut self) -> (Frame<A::Action>, bool) {
         let now = self.now();
+        self.drawn_at = now;
         let pressed = self.pressed();
         let mut ui = Ui::new(
             self.width,
@@ -1029,20 +1128,21 @@ impl<A: App> Runtime<A> {
             );
         }
         // Areas a finger holds keep their offset (it may be past an end) until it lets go.
-        let held: Vec<&str> = match self.drag.as_ref() {
+        let held: Vec<String> = match self.drag.as_ref() {
             Some(d) => d
                 .caught
                 .iter()
-                .map(String::as_str)
+                .cloned()
                 .chain(if let Claim::Scroll(a) = &d.claim {
-                    Some(a.id.as_str())
+                    Some(a.id.clone())
                 } else {
                     None
                 })
                 .collect(),
             None => Vec::new(),
         };
-        let (mut until, mut again) = (0, false);
+        let follow = std::mem::take(&mut ui.follow_ends);
+        let (mut until, mut again) = (0, self.follow_ends(&follow, &held));
         for (id, st) in self.scrolls.iter_mut() {
             let max = self.geoms.get(id).map_or(f32::MAX, |g| g.max);
             match st.motion {
@@ -1056,7 +1156,7 @@ impl<A: App> Runtime<A> {
                         st.motion = None;
                     }
                 },
-                None if !held.contains(&id.as_str()) => {
+                None if !held.contains(id) => {
                     let at = st.offset.clamp(0.0, max);
                     again |= (at - st.offset).abs() > 0.01;
                     st.offset = at;
@@ -1098,6 +1198,7 @@ impl<A: App> Runtime<A> {
         } else {
             self.caret = None;
         }
+        self.note_editor(&ui.fields);
         if self.selection.is_none() && self.caret.is_none() {
             self.sel_drag = None;
         }
@@ -1176,6 +1277,32 @@ impl<A: App> Runtime<A> {
         self.caret_value = field.value.clone();
     }
 
+    /// Remembers what the focused field holds; a change moves `editor_rev`, which is how a host knows to look again.
+    fn note_editor(&mut self, fields: &[FieldInfo]) {
+        let field = self
+            .focus
+            .as_ref()
+            .and_then(|f| fields.iter().find(|x| &x.id == f));
+        let selection = match (field, &self.caret) {
+            (Some(_), Some(c)) => c.range(),
+            (Some(f), None) => f.value.len()..f.value.len(),
+            (None, _) => 0..0,
+        };
+        let same = match (field, &self.editor) {
+            (Some(f), Some(e)) => e.field == f.id && e.text == f.value && e.selection == selection,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.editor = field.map(|f| Editor {
+                field: f.id.clone(),
+                text: f.value.clone(),
+                selection,
+            });
+            self.editor_rev = self.editor_rev.wrapping_add(1);
+        }
+    }
+
     /// Live regions: announces each one whose text changed since the last frame (once per change, same
     /// on every host). A region seen for the first time, or with empty text, only records its text.
     fn announce_live(&mut self, nodes: &[Node<A::Action>]) {
@@ -1199,6 +1326,48 @@ impl<A: App> Runtime<A> {
     }
 
     /// Moves an area's remembered position by `by` (see `Ui::scroll_shifts`).
+    /// `Cx::scroll_to_end` / `Cx::scroll_by`: the next frame clamps and draws it.
+    pub(crate) fn request_scroll(&mut self, id: &str, req: ScrollRequest) {
+        match req {
+            ScrollRequest::End => {
+                // Past any end: the frame clamps to the real one. A follow area then rests there.
+                let s = self.scrolls.entry(id.to_string()).or_default();
+                s.offset = f32::MAX;
+                s.motion = None;
+                self.follow.remove(id);
+            }
+            ScrollRequest::By(dy) => {
+                self.shift_scroll(id, dy);
+                // Rows added above are not growth at the end.
+                if let Some(end) = self.follow.get_mut(id) {
+                    *end += dy;
+                }
+            }
+        }
+    }
+
+    /// `Ui::follow_end`: an area that just appeared, or rested at its end, goes to the new end.
+    /// True if one moved and the frame must be built again.
+    fn follow_ends(&mut self, ids: &[String], held: &[String]) -> bool {
+        let mut moved = false;
+        let mut seen = HashMap::new();
+        for id in ids {
+            let Some(max) = self.geoms.get(id).map(|g| g.max) else {
+                continue;
+            };
+            let before = self.follow.get(id).copied();
+            let s = self.scrolls.entry(id.clone()).or_default();
+            let at_end = before.is_none_or(|end| s.offset >= end - 1.0);
+            if at_end && s.motion.is_none() && !held.contains(id) && (s.offset - max).abs() > 0.01 {
+                s.offset = max;
+                moved = true;
+            }
+            seen.insert(id.clone(), max);
+        }
+        self.follow = seen;
+        moved
+    }
+
     fn shift_scroll(&mut self, id: &str, by: f32) {
         let s = self.scrolls.entry(id.to_string()).or_default();
         s.offset += by;
@@ -1421,10 +1590,22 @@ impl<A: App> Runtime<A> {
                     (None, Some(g)) => Some(LongWhat::Region(g.id.clone())),
                     (None, None) => None,
                 };
+                // A widget drawn on top of a `GRAB` region (a button over a drawing surface) keeps its touch.
+                let on_top = frame
+                    .hits
+                    .iter()
+                    .filter(|h| h.rect.contains(x, y))
+                    .map(|h| h.order)
+                    .max();
+                let covered = |g: &GestureInfo| {
+                    g.kinds.contains(Kinds::GRAB) && on_top.is_some_and(|o| o > g.order)
+                };
                 let grab = frame
                     .gestures
                     .iter()
-                    .filter(|g| g.kinds.contains(Kinds::GRAB) && g.rect.contains(x, y))
+                    .filter(|g| {
+                        g.kinds.contains(Kinds::GRAB) && g.rect.contains(x, y) && !covered(g)
+                    })
                     .max_by_key(|g| g.order)
                     .map(|g| g.id.clone());
                 // Scroll areas and `DRAG` regions under the finger, innermost first. A scroll area is
@@ -1439,7 +1620,9 @@ impl<A: App> Runtime<A> {
                 let mut regions: Vec<&GestureInfo> = frame
                     .gestures
                     .iter()
-                    .filter(|g| g.kinds.contains(Kinds::DRAG) && g.rect.contains(x, y))
+                    .filter(|g| {
+                        g.kinds.contains(Kinds::DRAG) && g.rect.contains(x, y) && !covered(g)
+                    })
                     .collect();
                 regions.sort_by_key(|g| std::cmp::Reverse(g.order));
                 for g in regions {
@@ -1895,6 +2078,67 @@ impl<A: App> Runtime<A> {
             Key::Backspace => Input::Backspace,
             Key::Enter => Input::Submit,
         })
+    }
+
+    /// The focused field's value and selection: what a platform input method has to see to compose text in it
+    /// (Telex turns "duocw" into "được" by rewriting what it finds before the caret). None without focus.
+    pub fn editor(&mut self) -> Option<Editor> {
+        self.frame();
+        self.editor.clone()
+    }
+
+    /// Counts changes of `editor()` as of the last frame, so a host asks for the text only when it changed.
+    pub fn editor_rev(&self) -> u32 {
+        self.editor_rev
+    }
+
+    /// The input method edited field `field`: its value should now be `text` with `selection` (bytes) selected. The
+    /// app gets the one replacement that leads there (`App::on_edit` with `caret_editing`; else `on_input`:
+    /// backspaces, then the new tail), so composing rewrites only what changed. Control characters in the new part are
+    /// dropped, as in `text_input`. False, changing nothing, if `field` lost the focus or nothing differs. The app has
+    /// the last word on its text: read `editor()` afterwards.
+    pub fn edit_text(&mut self, field: &str, text: &str, selection: Range<usize>) -> bool {
+        if self.focus.as_deref() != Some(field) {
+            return false;
+        }
+        let Some(old) = self.field_view(field).map(|f| f.value) else {
+            return false;
+        };
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+        let (start, end, insert) = replacement(&old, text);
+        if !A::caret_editing() {
+            let tail = clean(&text[start..]);
+            let mut did = false;
+            for _ in old[start..].chars() {
+                did |= self.input(Input::Backspace);
+            }
+            return did | (!tail.is_empty() && self.input(Input::Text(tail)));
+        }
+        let mut did = false;
+        if start < end || !insert.is_empty() {
+            let edit = Edit {
+                range: start..end,
+                text: clean(insert),
+            };
+            if edit.range.is_empty() && edit.text.is_empty() {
+                return false;
+            }
+            did = self.apply_edit(field, edit, old.len());
+        }
+        // The selection counts in `text`, so it only means something if the app now holds just that.
+        if let Some((info, caret)) = self.caret_state().filter(|(info, _)| info.value == text) {
+            let (anchor, focus) = (
+                floor_boundary(&info.value, selection.start),
+                floor_boundary(&info.value, selection.end),
+            );
+            if caret.range() != (anchor..focus) {
+                if let Some(c) = self.caret.as_mut() {
+                    (c.anchor, c.focus, c.menu) = (anchor, focus, false);
+                }
+                did = true;
+            }
+        }
+        did
     }
 
     fn input(&mut self, input: Input) -> bool {
@@ -2587,6 +2831,49 @@ mod tests {
         assert!(r.is_animating());
         r.clock.skip(2);
         assert!(!r.is_animating());
+    }
+
+    /// Declares its next frame from `view`, with a horizon far shorter than a stall of the main thread.
+    struct Mover;
+
+    impl App for Mover {
+        type Action = u32;
+        fn new(_: &Env) -> Self {
+            Mover
+        }
+        fn view(&self, ui: &mut Ui<u32>) {
+            ui.animate_until(ui.now + 40);
+        }
+        fn update(&mut self, _: u32, _: &mut Cx) {}
+        fn action_id(a: &u32) -> String {
+            a.to_string()
+        }
+        fn parse_action(id: &str) -> Option<u32> {
+            id.parse().ok()
+        }
+    }
+
+    #[test]
+    fn a_host_that_stalls_past_the_horizon_still_owes_the_app_a_frame() {
+        let mut r = Runtime::<Mover>::new("");
+        r.resize(300.0, 600.0, Insets::default());
+        r.clock.set(1000);
+        r.frame();
+        for stall in [0, 41, 150, 3_000, 600_000] {
+            r.clock.skip(stall);
+            assert!(r.wants_frame(), "stalled {stall} ms: asked before the draw");
+            r.frame();
+            assert!(r.wants_frame(), "stalled {stall} ms: asked after the draw");
+        }
+        // A tween that ran out unseen still gets its end state painted, then the host may sleep.
+        let mut r = rt();
+        r.frame();
+        r.dispatch(1);
+        r.clock.skip(5_000);
+        assert!(!r.is_animating(), "on the app clock it is over");
+        assert!(r.wants_frame(), "but its end was never painted");
+        r.frame();
+        assert!(!r.wants_frame());
     }
 
     #[test]
@@ -3564,6 +3851,59 @@ mod tests {
             r.app.events.last(),
             Some((_, GestureEvent::DragEnd { .. }))
         ));
+    }
+
+    /// A drawing surface (GRAB, the whole screen) with a button on it, and a button that lies under the surface.
+    struct Paper(Vec<String>);
+
+    impl App for Paper {
+        type Action = u32;
+        fn new(_: &Env) -> Self {
+            Paper(vec![])
+        }
+        fn view(&self, ui: &mut Ui<u32>) {
+            ui.hit(Rect::new(0.0, 0.0, 50.0, 50.0), 1);
+            ui.gesture("paper", ui.viewport, Kinds::GRAB);
+            ui.hit(Rect::new(100.0, 100.0, 50.0, 50.0), 2);
+        }
+        fn update(&mut self, a: u32, _: &mut Cx) {
+            self.0.push(format!("tap {a}"));
+        }
+        fn on_gesture(&mut self, _: &str, e: GestureEvent, _: &mut Cx) -> bool {
+            self.0.push(match e {
+                GestureEvent::DragStart { .. } => "start".into(),
+                GestureEvent::DragEnd { .. } => "end".into(),
+                _ => return true,
+            });
+            true
+        }
+        fn action_id(a: &u32) -> String {
+            format!("A:{a}")
+        }
+        fn parse_action(id: &str) -> Option<u32> {
+            id.strip_prefix("A:")?.parse().ok()
+        }
+    }
+
+    #[test]
+    fn a_button_on_top_of_a_grab_region_keeps_its_touch() {
+        let mut r = Runtime::<Paper>::new("");
+        r.resize(300.0, 600.0, Insets::default());
+        r.pointer(Phase::Down, 125.0, 125.0);
+        r.pointer(Phase::Up, 125.0, 125.0);
+        assert_eq!(r.app.0, ["tap 2"]);
+        r.app.0.clear();
+        // sliding off the button is no stroke either
+        r.pointer(Phase::Down, 125.0, 125.0);
+        r.pointer(Phase::Move, 200.0, 300.0);
+        r.pointer(Phase::Up, 200.0, 300.0);
+        assert!(r.app.0.is_empty(), "{:?}", r.app.0);
+        // beside it, and over a button that was drawn before the region, the region grabs
+        for (x, y) in [(200.0, 300.0), (25.0, 25.0)] {
+            r.pointer(Phase::Down, x, y);
+            r.pointer(Phase::Up, x, y);
+        }
+        assert_eq!(r.app.0, ["start", "end", "start", "end"]);
     }
 
     #[test]

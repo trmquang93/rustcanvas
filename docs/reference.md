@@ -18,7 +18,7 @@
 `screenshot <out.png> [scale]`: PNG of the settled frame (default 2 px per point; size from `--size`). `tiny-skia` + `fontdue`, drawing the glyphs the [text](#text) engine shaped.
 
 - Font: RustCanvas embeds none. Use `<app crate>/assets/fonts/*.ttf|otf` (a `*Bold*` file is bold; one file serves both; examples ship Inter, SIL OFL), `--fonts DIR`, or `RUSTCANVAS_FONTS`.
-- Code: `rustcanvas/src/render.rs`, cargo feature `render`. On in reflex binaries; device builds use `--no-default-features`. Tests: `Runtime::screenshot(scale)`.
+- Code: `rustcanvas/src/render.rs`, cargo feature `render`. On in reflex binaries; device builds use `--no-default-features`. Tests: `Runtime::screenshot(scale)`; `Runtime::screenshot_now(scale)` keeps the clock where it is (a real-time app).
 - Matches hosts: shapes, clips, images, wrapping, alignment. Differs: glyph pixels; missing symbols show as a stand-in. Never compare text pixels with a device.
 
 ## Plugins
@@ -37,7 +37,11 @@
 | Native halves | `hosts/ios/RustCanvasPluginKit`, `hosts/android/rustcanvas-plugin-kit`; list = generated `RustCanvasPlugins.swift` / `.kt` |
 | Missing or mismatched half | Required plugin: one error screen (`screen: "PluginError"`, `plugin_problems`). Optional (`Plugin::requires`): marked `missing`, calls dropped and logged |
 
-Third-party plugins: [plugins.md](plugins.md).
+Third-party plugins: [plugins.md](plugins.md). In this repo, ready to add with `rustcanvas plugin add plugins/<name>`: [qr](../plugins/qr) (scan a code), [secure](../plugins/secure) (Keychain / Keystore), [biometric](../plugins/biometric) (Face ID, fingerprint), [push](../plugins/push) (APNs / FCM, sealed notes).
+
+## Images made at run time
+
+`cx.put_image(name, png) -> Option<(width, height)>` (PNG bytes; `None` = not a PNG, ignored) and `cx.remove_image(name)`. Draw with `ui.sprite(name, rect)` or `ui.image(name, rect, tint)`; putting the same name replaces the picture. Hosts fetch changes when `HostStatus.images_rev` moves (`UiApp::images_changed(since)`); `describe()["images"]` lists `{name: [w, h]}` and `screenshot` draws them.
 
 ## Native widgets
 
@@ -68,6 +72,10 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 
 **Hosts** read the bundle (iOS: `.ttf`/`.otf` at root; Android: `assets/fonts/`; `*Bold*` = bold), call `UiApp::set_fonts` before the first frame, draw with that face (iOS `CTFontManagerRegisterFontsForURL` + `Font.custom`; Android `Typeface.createFromAsset`). `scaffold.sh` copies the counter's fonts. No file: system font, approximate metrics.
 
+**Code font.** `ui.code(s, rect, size, bold, color)` (one line, left, tabs = 4 spaces) and `ui.code_paragraph(s, rect, size, color) -> height` (wrapped). Measured with the code font: a bundled file whose name contains `Mono` (or `App`'s `FontSource::with_mono`, `UiApp::set_mono_fonts`), else fixed cells of 0.6 em and the system's monospaced face (iOS draws SF Mono scaled to fit them). In `DrawCmd::Text` code is a string that starts with `U+FDD0` (`draw::MONO_MARK`); hosts strip it. `text::measure_code`, `wrap_code`.
+
+**Emoji** are measured as wide as iOS draws them (CoreText's advances), so a box sized with `text::measure` fits on the phone. The headless PNG draws them as `□`.
+
 **Device differs:** glyph pixels, baseline (a fraction of a point); never re-wraps; SF / Roboto widths can be a few percent off. Trust PNG and `describe()` for wrapping, line count, heights.
 
 **Size:** feature `shaping` (default) takes `todo`'s arm64 iOS release library from 1.04 to 1.55 MB (0.99 to 1.44 MB size-optimised, stripped, LTO). `default-features = false` drops it (+4% over the old library); text is then approximate.
@@ -85,7 +93,7 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 
 `ui.text_field(id, rect, &value, placeholder)`. App owns the string: `App::on_input(field, Input, cx)` (`Text | Backspace | Submit`, `input.apply(&mut s)`). Runtime owns focus (tap focuses; empty space dismisses).
 
-- Host watches `wants_keyboard()`; a hidden view (iOS `UIKeyInput`, Android `InputConnection`) forwards input. The host passes `resize` the insets without the keyboard and the keyboard to `set_keyboard_height`: `ui.safe` ends at the keyboard, `ui.bar_inset()` stays the home indicator (a tab bar stays behind the keyboard). A focused field the keyboard covers is scrolled just above it.
+- Host watches `wants_keyboard()`; a hidden view from the plugin kit (iOS `UITextInput`, Android `InputConnection` over an `Editable`) lets the keyboard edit the field: it reads `editor()` when `HostStatus.editor_rev` moves and sends the result to `edit_text`, so composed text (Telex, Pinyin) works anywhere in the value. The host passes `resize` the insets without the keyboard and the keyboard to `set_keyboard_height`: `ui.safe` ends at the keyboard, `ui.bar_inset()` stays the home indicator (a tab bar stays behind the keyboard). A focused field the keyboard covers is scrolled just above it.
 - `App::return_key(field)`: `Return | Done | Search` on the keyboard. `cx.dismiss_keyboard()`, `cx.focus_field(id)`, `cx.insert_newline()` (Return in a multi-line field; needs `App::caret_editing`). `ui.scroll_dismisses_keyboard(id)`: dragging that area down onto the keyboard drops focus.
 - `ui.text_field_styled(id, rect, &value, placeholder, FieldStyle { size, pad_x, chrome })`; `ui.text_area(id, rect, &value, placeholder, AreaStyle { .. })`: wraps, up to `max_lines`, no box drawn. Device example: `examples/text_input`.
 - Agents: `focus <field>`, `type <text>`, `key Backspace|Enter`; `describe()` has `fields`, `keyboard`.
@@ -97,11 +105,11 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 - Bubble: **Cut**, **Copy**, **Paste**, **Select All** (`Selection:Cut|Copy|Paste|SelectAll`). Code shared with selectable text (`FieldInfo::view` = `SelectableInfo`).
 - Paste is the runtime's: the `clipboard` reply edits at the caret of that moment (control chars dropped), never reaches `on_host`; nothing if focus was lost.
 - Agents: `select <field> <start> <end>` (equal = caret), `select <field> "words"`, `do Select:<field>`, `paste`, `deselect` (range to caret), `type`, `key Backspace`. `describe()["fields"][i]["caret"] = {start, end, backwards, menu}`; `["selection"]` has `"field": true`.
-- Limits: no edge autoscroll while dragging a handle; one line (`text_area` wraps); no IME marked text; no drop handle.
+- Limits: no edge autoscroll while dragging a handle; one line (`text_area` wraps); text being composed is not underlined; no drop handle.
 
 ## Scrolling
 
-- `ui.scroll_area(id, rect, content_h, |ui, content_rect| ..)`: clips (`PushClip`/`PopClip`), shifts content, clips hits. `ui.list(id, rect, row_h, count, |ui, i, row_rect| ..)` builds visible rows only. `ui.hscroll_area(id, rect, content_w, ..)`; `scroll_area_axis` takes an `Axis`. `hscroll_area_bare` / `scroll_area_padded_bare` draw no indicator line. `ui.snap_scroll(id, range)` (same frame as the area): a release that would rest inside `(0, range)` settles at 0 or `range`.
+- `ui.scroll_area(id, rect, content_h, |ui, content_rect| ..)`: clips (`PushClip`/`PopClip`), shifts content, clips hits. `ui.list(id, rect, row_h, count, |ui, i, row_rect| ..)` builds visible rows only. `ui.hscroll_area(id, rect, content_w, ..)`; `scroll_area_axis` takes an `Axis`. `hscroll_area_bare` / `scroll_area_padded_bare` draw no indicator line. `ui.snap_scroll(id, range)` (same frame as the area): a release that would rest inside `(0, range)` settles at 0 or `range`. `ui.follow_end(id)` (same frame): the area opens at its end and stays there while content grows or the keyboard comes up, unless the reader scrolled up. `cx.scroll_to_end(id)` jumps there; `cx.scroll_by(id, dy)` keeps the view still after rows were added above.
 - Runtime owns offsets. Fling = exponential decay on the Rust clock at UIScrollView's normal rate (0.998 per ms); touching stops it. Past an end: rubber band, spring back; a fling overshoots and settles.
 - `UiApp::wheel(x, y, dx, dy)`: points toward the end, clamps, no bounce. Android mouse/touchpad (`PointerEventType.Scroll`), iOS pointer/trackpad.
 - Agents: `describe()["scrolls"]` (axis, offset, max_offset, sizes); `texts`/`actions` only inside the clip. `scroll <area> <offset|top|bottom|by dy>`, `wheel <x> <y> <dx> <dy>`.
@@ -115,7 +123,7 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 **Gesture arena** (`rustcanvas/src/runtime.rs`, `Drag`): one sequence, one recognizer.
 0. Long press: a touch on `ui.hit_long(rect, tap, long_action)` or `ui.gesture(id, rect, Kinds::LONG_PRESS)` (innermost), not catching a coasting list. Still in slop at touch-down + 500 ms: claims. Fires once (`hit_long` action or `on_gesture(id, GestureEvent::LongPress{x, y})`), cancels the tap, medium haptic; then `HoldMove` / `HoldEnd`. Leaving the slop first kills it. No timers: `frame()` and every pointer event poll the clock (`Up` polls first).
 1. Tap: within the slop (10 pt; `UiApp::set_density(px_per_pt)` rounds up to whole pixels). Release on the starting widget.
-2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders). `Kinds::HORIZONTAL` is a `DRAG` that claims only a mostly horizontal first move (a swipe row in a vertical list).
+2. First move past the slop: dominant axis decides (vertical on tie). The innermost scroll area on that axis with room claims it, cancels the tap, stays locked to the axis. `ui.gesture(id, rect, Kinds::DRAG)` competes the same way (either axis; smaller rect is inner; tie: region): `DragStart` / `DragMove{x, y, dx, dy}` / `DragEnd{x, y, vx, vy}`. `Kinds::GRAB` claims at touch-down (handles, sliders, a drawing surface), except where a widget drawn after it lies on top. `Kinds::HORIZONTAL` is a `DRAG` that claims only a mostly horizontal first move (a swipe row in a vertical list).
 3. No such area: a touch from empty space is the app's swipe (`on_swipe`, on release).
 4. Otherwise decided again every move; an open touch ending on its widget is a tap.
 

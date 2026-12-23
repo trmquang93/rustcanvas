@@ -6,8 +6,10 @@ import SwiftUI
 /// and paints the draw commands Rust returns. No layout, rules or state live here.
 struct ContentView: View {
     @State private var app: UiApp
-    /// Rust's bundled PNG icons, decoded once.
+    /// Rust's bundled PNG icons, decoded once, plus the images the app made at run time (`Cx::put_image`).
     @State private var images: [String: UIImage]
+    /// The `imagesRev` the run-time images were last read at.
+    @State private var imagesRev: UInt32 = 0
     /// Cropped copies of those images for `Sprite` commands with a source rect, cut once.
     private let crops = SpriteCrops()
     /// Bumped when Rust says the scene changed, so the canvas repaints.
@@ -23,6 +25,10 @@ struct ContentView: View {
     @State private var keyboard = false
     /// The key where Return is on that keyboard: return, done or search, per field (`App::return_key`).
     @State private var returnKey: HostReturnKey = .return
+    /// The focused field as the keyboard edits it, and the `editorRev` it was last read at.
+    @State private var input = RustCanvasTextModel()
+    @State private var editorRev: UInt32 = 0
+    @State private var waker = Waker()
     /// Height the on-screen keyboard covers (SwiftUI does not count it as a safe-area inset here).
     @State private var keyboardHeight: CGFloat = 0
     /// Rust builds the accessibility tree only while VoiceOver is on.
@@ -51,14 +57,22 @@ struct ContentView: View {
         GeometryReader { outer in
             let insets = outer.safeAreaInsets
             GeometryReader { geo in
+                // Read by the view itself, not only inside the renderer or the timeline: their reads do not always make a
+                // dependency, so at rest a new frame (a plugin's answer, a keystroke, a message from another thread)
+                // stayed unpainted until the next touch.
+                let revision = frame
                 // While Rust animates, the timeline repaints every frame; when it is done it pauses.
                 TimelineView(.animation(paused: !animating)) { timeline in
                     Canvas { ctx, _ in
-                        _ = frame
+                        _ = revision
                         _ = timeline.date
                         let cmds = app.scene()
                         place(natives: cmds)  // the real views of native widgets move with this very frame
                         draw(cmds, in: ctx)
+                        // `view()` declares its animation (`animate_until`) only while it is drawn, after the change that
+                        // caused this draw was already asked about. While at rest, ask again once the draw is done: tied to
+                        // the draw itself, not to a delay, so a slow or stalled main thread cannot slip in between.
+                        if !animating { DispatchQueue.main.async { sync() } }
                     }
                     .onChange(of: timeline.date) { sync() }
                 }
@@ -77,15 +91,21 @@ struct ContentView: View {
                     sync()
                 }))
                 // Hidden view that owns the keyboard: Rust decides when it is needed.
-                .background(KeyCatcher(active: keyboard, returnKey: returnKey, onText: { if app.textInput(text: $0) { frame += 1 }; sync() }, onKey: { if app.key(key: $0) { frame += 1 }; sync() })
+                .background(KeyCatcher(active: keyboard, returnKey: returnKey, input: input)
                     .frame(width: 1, height: 1).opacity(0.01))
                 .onAppear {
                     plugins.onWake = { frame += 1; sync() }  // plugin events arrived: repaint
+                    waker.onWake = { frame += 1; sync() }  // so did something from one of Rust's own threads
+                    app.setWaker(waker: waker)
+                    input.onEdit = { edited in
+                        if app.editText(edit: HostEditor(edited)) { frame += 1 }
+                        sync()
+                        return app.editor().map(RustCanvasEditor.init)
+                    }
+                    input.onReturn = { if app.key(key: .enter) { frame += 1 }; sync() }
                     app.setDensity(pixelsPerPoint: Float(displayScale))
                     resize(geo.size, outer.safeAreaInsets)
                     sync()
-                    // Rust only learns how long the first frame animates once it has been painted.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sync() }
                     // Debug aid for screenshots: launch with `-autoplay N`.
                     let args = ProcessInfo.processInfo.arguments
                     if let k = args.firstIndex(of: "-autoplay"), k + 1 < args.count, let n = UInt32(args[k + 1]) {
@@ -160,10 +180,22 @@ struct ContentView: View {
     /// Re-reads what Rust wants from the host: more frames, the keyboard.
     private func sync() {
         let status = app.status()
-        animating = status.animating
+        if status.animating != animating { animating = status.animating }  // setting it redraws, and a draw at rest asks again
         if status.keyboard != keyboard { keyboard = status.keyboard }
         if status.returnKey != returnKey { returnKey = status.returnKey }
+        if status.editorRev != editorRev {
+            editorRev = status.editorRev
+            input.adopt(app.editor().map(RustCanvasEditor.init))
+        }
         if status.dark != dark { dark = status.dark }
+        if status.imagesRev != imagesRev {
+            for asset in app.imagesChanged(since: imagesRev) {
+                images[asset.name] = UIImage(data: asset.png)  // empty bytes: removed, so nil
+                crops.forget(asset.name)
+            }
+            imagesRev = status.imagesRev
+            frame += 1
+        }
         plugins.pump(status.calls)  // zero on idle frames: no extra call into Rust
     }
 
@@ -265,10 +297,23 @@ struct ContentView: View {
         case let .line(x1, y1, x2, y2, width, _):
             let k = width / 2
             return r(min(x1, x2) - k, min(y1, y2) - k, abs(x2 - x1) + width, abs(y2 - y1) + width)
+        case let .path(points, closed, _, _, width):
+            return path(points, closed: closed).boundingRect.insetBy(dx: -CGFloat(width) / 2, dy: -CGFloat(width) / 2)
         default: return nil
         }
     }
 
+
+    /// The outline of `DrawCmd.path` (`points` is x, y, x, y, ...).
+    private static func path(_ points: [Float], closed: Bool) -> Path {
+        var p = Path()
+        for i in stride(from: 0, to: points.count - 1, by: 2) {
+            let at = CGPoint(x: CGFloat(points[i]), y: CGFloat(points[i + 1]))
+            if i == 0 { p.move(to: at) } else { p.addLine(to: at) }
+        }
+        if closed { p.closeSubpath() }
+        return p
+    }
 
     private func draw(_ cmd: DrawCmd, in ctx: GraphicsContext) {
         switch cmd {
@@ -303,9 +348,17 @@ struct ContentView: View {
             path.move(to: CGPoint(x: CGFloat(x1), y: CGFloat(y1)))
             path.addLine(to: CGPoint(x: CGFloat(x2), y: CGFloat(y2)))
             ctx.stroke(path, with: .color(Color(argb: color)), style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round))
+        case let .path(points, closed, fill, stroke, width):
+            let path = ContentView.path(points, closed: closed)
+            if fill >> 24 != 0 { ctx.fill(path, with: .color(Color(argb: fill))) }
+            if stroke >> 24 != 0, width > 0 {
+                ctx.stroke(path, with: .color(Color(argb: stroke)), style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round, lineJoin: .round))
+            }
         case let .text(text, x, y, w, h, size, bold, color, align):
-            let label = Text(text)
-                .font(fonts.font(size: CGFloat(size), bold: bold))
+            // Code (`Ui::code`) is text that starts with U+FDD0, a noncharacter no real text holds.
+            let code = text.unicodeScalars.first?.value == 0xFDD0  // Swift refuses the noncharacter in a literal
+            let label = Text(code ? String(text.unicodeScalars.dropFirst()) : text)
+                .font(fonts.font(size: CGFloat(size), bold: bold, code: code))
                 .foregroundColor(Color(argb: color))
             let midY = CGFloat(y + h / 2)
             switch align {
@@ -327,6 +380,9 @@ struct ContentView: View {
 final class SpriteCrops {
     private var cache: [String: UIImage] = [:]
 
+    /// The image behind `name` changed: its crops are stale.
+    func forget(_ name: String) { cache = cache.filter { !$0.key.hasPrefix("\(name)@") } }
+
     func image(_ image: UIImage, name: String, src: [Float]?) -> UIImage? {
         guard let src, src.count == 4 else { return image }
         let key = "\(name)@\(src)"
@@ -339,24 +395,34 @@ final class SpriteCrops {
     }
 }
 
-/// The project's font, from the app bundle: any `.ttf` / `.otf` the build copied next to the app (a file
-/// named `*Bold*` is the bold face, one file serves for both; the same rule as `rustcanvas/src/text.rs`). Rust gets
-/// the bytes to measure with (`UiApp.setFonts`) and this view draws with the same faces, so a device matches
-/// the headless PNG. No font file, or an unreadable one: the system font and Rust's approximate metrics.
+/// The project's fonts, from the app bundle: any `.ttf` / `.otf` the build copied next to the app. A file named
+/// `*Mono*` is the code font, a file named `*Bold*` the bold face of its kind (one file serves for both; the same
+/// rules as `rustcanvas/src/text.rs`). Rust gets the bytes to measure with (`UiApp.setFonts`, `setMonoFonts`) and
+/// this view draws with the same faces, so a device matches the headless PNG. No font file, or an unreadable one:
+/// the system font and Rust's approximate metrics.
 struct HostFonts {
     private var regular: String?
     private var bold: String?
+    private var mono: String?
+    private var monoBold: String?
 
     init(for app: UiApp) {
         let urls = ["otf", "ttf"]
             .flatMap { Bundle.main.urls(forResourcesWithExtension: $0, subdirectory: nil) ?? [] }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let isMono = { (u: URL) in u.lastPathComponent.lowercased().contains("mono") }
+        (regular, bold) = HostFonts.load(urls.filter { !isMono($0) }) { app.setFonts(regular: $0, bold: $1) }
+        (mono, monoBold) = HostFonts.load(urls.filter(isMono)) { app.setMonoFonts(regular: $0, bold: $1) }
+    }
+
+    /// Hands a family's bytes to Rust and, when Rust can read them, registers it for drawing.
+    private static func load(_ urls: [URL], into set: (Data, Data?) -> Bool) -> (String?, String?) {
         let isBold = { (u: URL) in u.lastPathComponent.lowercased().contains("bold") }
-        guard let r = urls.first(where: { !isBold($0) }) ?? urls.first, let regularData = try? Data(contentsOf: r) else { return }
+        guard let r = urls.first(where: { !isBold($0) }) ?? urls.first, let data = try? Data(contentsOf: r) else { return (nil, nil) }
         let b = urls.first(where: isBold)
-        guard app.setFonts(regular: regularData, bold: b.flatMap { try? Data(contentsOf: $0) }) else { return }
-        regular = HostFonts.register(r)
-        bold = b.flatMap(HostFonts.register) ?? regular
+        guard set(data, b.flatMap { try? Data(contentsOf: $0) }) else { return (nil, nil) }
+        let regular = register(r)
+        return (regular, b.flatMap(register) ?? regular)
     }
 
     /// Makes the file usable by name in this process and returns its PostScript name.
@@ -366,9 +432,11 @@ struct HostFonts {
         return d.flatMap { CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }
     }
 
-    func font(size: CGFloat, bold isBold: Bool) -> Font {
-        if let name = isBold ? bold : regular { return .custom(name, fixedSize: size) }
-        return .system(size: size, weight: isBold ? .bold : .regular)
+    func font(size: CGFloat, bold isBold: Bool, code: Bool = false) -> Font {
+        let name = code ? (isBold ? monoBold : mono) : (isBold ? bold : regular)
+        if let name { return .custom(name, fixedSize: size) }
+        // SF Mono advances 0.618 em; Rust lays code out in 0.6 em cells when the app ships no code font.
+        return .system(size: code ? size * 0.6 / 0.618 : size, weight: isBold ? .bold : .regular, design: code ? .monospaced : .default)
     }
 }
 
@@ -421,7 +489,9 @@ final class TouchView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
-            if let id = ids[ObjectIdentifier(t)] { onTouch(id, .move, t.location(in: self)) }
+            guard let id = ids[ObjectIdentifier(t)] else { continue }
+            // Every sample the panel took since the last event (up to 240 Hz), so a fast stroke stays a curve.
+            for c in event?.coalescedTouches(for: t) ?? [t] { onTouch(id, .move, c.location(in: self)) }
         }
     }
 
@@ -474,22 +544,18 @@ final class GestureView: UIView {
     }
 }
 
-/// A 1-pt invisible view that is first responder while Rust wants the keyboard. It only forwards:
-/// committed text becomes `text_input`, delete and return become keys. Rust owns the text.
+/// The 1-pt invisible view that is first responder while Rust wants the keyboard (see `RustCanvasTextInputView`).
 struct KeyCatcher: UIViewRepresentable {
     var active: Bool
     var returnKey: HostReturnKey
-    var onText: (String) -> Void
-    var onKey: (HostKey) -> Void
+    var input: RustCanvasTextModel
 
-    func makeUIView(context: Context) -> CatcherView { CatcherView() }
+    func makeUIView(context: Context) -> RustCanvasTextInputView { RustCanvasTextInputView(model: input) }
 
-    func updateUIView(_ view: CatcherView, context: Context) {
-        view.onText = onText
-        view.onKey = onKey
+    func updateUIView(_ view: RustCanvasTextInputView, context: Context) {
         let type: UIReturnKeyType = switch returnKey { case .return: .default; case .done: .done; case .search: .search }
-        if view.returnKey != type {
-            view.returnKey = type
+        if view.returnKeyType != type {
+            view.returnKeyType = type
             if view.isFirstResponder { view.reloadInputViews() }  // the label of the key on a keyboard that is already up
         }
         if active && !view.isFirstResponder {
@@ -500,26 +566,23 @@ struct KeyCatcher: UIViewRepresentable {
     }
 }
 
-final class CatcherView: UIView, UIKeyInput {
-    var onText: (String) -> Void = { _ in }
-    var onKey: (HostKey) -> Void = { _ in }
+/// Rust's own threads (`Env::mailbox`) ask for a repaint through this, from whatever thread they run on.
+final class Waker: HostWaker, @unchecked Sendable {
+    var onWake: () -> Void = {}  // set and called on the main thread only
 
-    override var canBecomeFirstResponder: Bool { true }
+    func wake() { DispatchQueue.main.async { self.onWake() } }
+}
 
-    // UIKeyInput. The keyboard styling is plain: Rust draws the text, so suggestions would be wrong.
-    var hasText: Bool { true }
-    var autocorrectionType: UITextAutocorrectionType { get { .no } set {} }
-    var autocapitalizationType: UITextAutocapitalizationType { get { .sentences } set {} }
-    var spellCheckingType: UITextSpellCheckingType { get { .no } set {} }
-    var returnKey: UIReturnKeyType = .default
-    var returnKeyType: UIReturnKeyType { get { returnKey } set {} }
-    var keyboardType: UIKeyboardType { get { .default } set {} }
-
-    func insertText(_ text: String) {
-        if text == "\n" { onKey(.enter) } else { onText(text) }
+private extension HostEditor {
+    init(_ e: RustCanvasEditor) {
+        self.init(field: e.field, text: e.text, selStart: UInt32(e.selection.location), selEnd: UInt32(e.selection.location + e.selection.length))
     }
+}
 
-    func deleteBackward() { onKey(.backspace) }
+private extension RustCanvasEditor {
+    init(_ e: HostEditor) {
+        self.init(field: e.field, text: e.text, selection: NSRange(location: Int(e.selStart), length: Int(e.selEnd - e.selStart)))
+    }
 }
 
 private extension Color {

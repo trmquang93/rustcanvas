@@ -1,0 +1,9 @@
+.DS_Store
+/target
+/Cargo.lock
+.rustcanvas-publish.json
+.build/
+.swiftpm/
+android/.gradle/
+android/build/
+android/local.properties

@@ -38,11 +38,11 @@ pub use geom::{Edges, Insets, Rect, Stack};
 pub use gesture::{BackDrag, GestureEvent, Kinds, PinchPhase, EDGE_BACK_W};
 pub use native::{NativeInfo, NativeSlot, Touch, Widget};
 pub use nav::Nav;
-pub use plugin::{Haptic, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, Requires};
-pub use runtime::Runtime;
+pub use plugin::{Haptic, Mailbox, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, Requires};
+pub use runtime::{Editor, Runtime};
 pub use select::{Caret, SelOp, SelectableInfo, Selection};
 pub use text::{FontSource, TextEngine};
-pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, SpriteOpts, Target, Ui};
+pub use ui::{AreaStyle, Axis, ButtonKind, FieldStyle, PathOpts, SpriteOpts, Target, Ui};
 
 /// Generates the Swift/Kotlin API for an `App` through UniFFI. Use once, in the app's cdylib crate
 /// (which needs `uniffi` as a dependency). Hosts get `UiApp` plus the draw/input types.
@@ -72,6 +72,8 @@ macro_rules! host {
                 pub animating: bool,
                 /// A text field has focus: show the soft keyboard.
                 pub keyboard: bool,
+                /// Moves when the focused field's text or selection changed: read `UiApp::editor` again.
+                pub editor_rev: u32,
                 /// The Return key to show on that keyboard.
                 pub return_key: HostReturnKey,
                 /// Dark theme: match the system bars.
@@ -81,6 +83,25 @@ macro_rules! host {
                 /// Plugin calls wait for the host: call `UiApp::take_calls` once. Zero on idle frames, so
                 /// the plugin channel costs no extra foreign call.
                 pub calls: u32,
+                /// Moves when `Cx::put_image` / `remove_image` ran: call `UiApp::images_changed`.
+                pub images_rev: u32,
+            }
+
+            /// The focused text field for the platform's input method. Offsets are UTF-16 units, as in `NSString` and
+            /// Java strings; `sel_start == sel_end` is a caret.
+            #[derive(Clone, Debug, PartialEq, Eq, ::uniffi::Record)]
+            pub struct HostEditor {
+                pub field: String,
+                pub text: String,
+                pub sel_start: u32,
+                pub sel_end: u32,
+            }
+
+            /// How a thread of the app wakes the host (`UiApp::set_waker`).
+            #[::uniffi::export(callback_interface)]
+            pub trait HostWaker: Send + Sync {
+                /// Called on any thread: ask the main thread to repaint, do not call `UiApp` from here.
+                fn wake(&self);
             }
 
             /// A plugin call, app to platform (see `rustcanvas::plugin`). `json` holds the arguments; `token` is
@@ -176,6 +197,15 @@ macro_rules! host {
                     y2: f32,
                     width: f32,
                     color: u32,
+                },
+                /// A polygon / polyline: `points` is x, y, x, y, ... Fill the inside with `fill` (non-zero winding), then
+                /// stroke with `stroke`, round joins and caps; `closed` also strokes last to first. Alpha 0 = skip.
+                Path {
+                    points: Vec<f32>,
+                    closed: bool,
+                    fill: u32,
+                    stroke: u32,
+                    width: f32,
                 },
                 /// Clip everything up to the matching `PopClip` to this rect (they nest).
                 PushClip {
@@ -397,6 +427,19 @@ macro_rules! host {
                         width,
                         color,
                     },
+                    $crate::DrawCmd::Path {
+                        points,
+                        closed,
+                        fill,
+                        stroke,
+                        width,
+                    } => DrawCmd::Path {
+                        points: points.into_iter().flatten().collect(),
+                        closed,
+                        fill,
+                        stroke,
+                        width,
+                    },
                     $crate::DrawCmd::PushClip { x, y, w, h } => DrawCmd::PushClip { x, y, w, h },
                     $crate::DrawCmd::PopClip => DrawCmd::PopClip,
                     $crate::DrawCmd::Backdrop {
@@ -478,6 +521,23 @@ macro_rules! host {
                 /// `regular`), so wrapping and sizes use real glyph metrics. Call before the first `scene()`;
                 /// false (and nothing changes) if the bytes are not a font. Without it, an app that does not
                 /// embed a font via `App::fonts` measures text approximately.
+                /// The bundled code font (`Ui::code`), when the app has one; without it hosts use the platform's monospace.
+                pub fn set_mono_fonts(&self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
+                    self.rt.lock().unwrap().set_mono_fonts(regular, bold)
+                }
+
+                /// Images the app made at run time (`Cx::put_image`) since revision `since` (`HostStatus.images_rev`;
+                /// 0 = all): decode and keep by name next to `images()`. An empty `png` = drop that name.
+                pub fn images_changed(&self, since: u32) -> Vec<ImageAsset> {
+                    self.rt
+                        .lock()
+                        .unwrap()
+                        .images_since(since)
+                        .into_iter()
+                        .map(|(name, png)| ImageAsset { name, png })
+                        .collect()
+                }
+
                 pub fn set_fonts(&self, regular: Vec<u8>, bold: Option<Vec<u8>>) -> bool {
                     self.rt
                         .lock()
@@ -542,6 +602,33 @@ macro_rules! host {
                     })
                 }
 
+                /// The focused field's text and selection, for the keyboard to compose in. None without focus.
+                pub fn editor(&self) -> Option<HostEditor> {
+                    let e = self.rt.lock().unwrap().editor()?;
+                    Some(HostEditor {
+                        sel_start: $crate::text::utf16_len(&e.text[..e.selection.start]),
+                        sel_end: $crate::text::utf16_len(&e.text[..e.selection.end]),
+                        field: e.field,
+                        text: e.text,
+                    })
+                }
+
+                /// The input method edited `edit.field`: its text and selection should now be these. True if anything
+                /// changed; read `editor` afterwards, since the app may have kept something else.
+                pub fn edit_text(&self, edit: HostEditor) -> bool {
+                    let at = |utf16| $crate::text::byte_of_utf16(&edit.text, utf16);
+                    let selection = at(edit.sel_start)..at(edit.sel_end);
+                    self.rt
+                        .lock()
+                        .unwrap()
+                        .edit_text(&edit.field, &edit.text, selection)
+                }
+
+                /// Lets the app's own threads (`Env::mailbox`) ask for a repaint. Call it once, at start.
+                pub fn set_waker(&self, waker: Box<dyn HostWaker>) {
+                    self.rt.lock().unwrap().set_waker(move || waker.wake());
+                }
+
                 /// True while a text field has focus: show the soft keyboard (and forward `text_input` / `key`).
                 pub fn wants_keyboard(&self) -> bool {
                     self.rt.lock().unwrap().wants_keyboard()
@@ -563,7 +650,7 @@ macro_rules! host {
                     self.rt
                         .lock()
                         .unwrap()
-                        .accessibility()
+                        .accessibility_now()
                         .into_iter()
                         .map(|n| A11yNode {
                             role: match n.role {
@@ -620,17 +707,19 @@ macro_rules! host {
 
                 /// True while something moves: keep requesting frames until it turns false.
                 pub fn is_animating(&self) -> bool {
-                    self.rt.lock().unwrap().is_animating()
+                    self.rt.lock().unwrap().wants_frame()
                 }
 
                 /// `is_animating`, `wants_keyboard`, `is_dark` and "can go back" in one call.
                 pub fn status(&self) -> HostStatus {
                     let mut rt = self.rt.lock().unwrap();
-                    let animating = rt.is_animating();
+                    let animating = rt.wants_frame();
                     let keyboard = rt.wants_keyboard();
                     HostStatus {
                         animating,
                         keyboard,
+                        images_rev: rt.images_rev(),
+                        editor_rev: rt.editor_rev(),
                         return_key: match rt.return_key() {
                             $crate::ReturnKey::Return => HostReturnKey::Return,
                             $crate::ReturnKey::Done => HostReturnKey::Done,

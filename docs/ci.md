@@ -7,7 +7,7 @@
 | `rust` | ubuntu, macos | `cargo test --workspace --no-fail-fast` | yes |
 | `fmt-clippy` | ubuntu | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` | yes |
 | `swift-kit` | macos | `swift build`, `swift test` in `hosts/ios/RustCanvasPluginKit` | yes |
-| `android-kit` | ubuntu | `./gradlew assembleDebug` on the Android kit, laid out like its mirror | yes |
+| `android-kit` | ubuntu | `./gradlew assembleDebug testDebugUnitTest` on the Android kit, laid out like its mirror | yes |
 | `bevy` | macos | `cargo test` in `rustcanvas-bevy` (own workspace, Metal offscreen); runs only when `rustcanvas-bevy/**`, `rustcanvas/**` or the workflow changed; a cold build takes minutes | **no** (`continue-on-error`) |
 
 ## Run the same checks locally
@@ -17,7 +17,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 (cd hosts/ios/RustCanvasPluginKit && swift build && swift test)
 (cd rustcanvas-bevy && cargo test)   # not blocking in CI
-kit=$(mktemp -d) && cp -R hosts/android/rustcanvas-plugin-kit/. "$kit" && cp -R scripts/kit-overlay/android/{gradle,gradlew,settings.gradle.kts} "$kit" && (cd "$kit" && ./gradlew assembleDebug)
+kit=$(mktemp -d) && cp -R hosts/android/rustcanvas-plugin-kit/. "$kit" && cp -R scripts/kit-overlay/android/{gradle,gradlew,settings.gradle.kts} "$kit" && (cd "$kit" && ./gradlew assembleDebug testDebugUnitTest)
 ```
 The Android build needs JDK 21 and the Android SDK (`ANDROID_HOME`, platform 36).
 

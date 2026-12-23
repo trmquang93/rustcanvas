@@ -15,6 +15,28 @@ pub enum TextAlign {
     Right,
 }
 
+/// First character of a [`DrawCmd::Text`] that is drawn with the code font (`Ui::code`). A Unicode noncharacter, reserved
+/// for in-process signals, so no real text starts with it. A mark in the string (not a new field or command) keeps the
+/// host contract's shape: a host that never sees code text needs no change.
+pub const MONO_MARK: char = '\u{FDD0}';
+
+/// Splits the text of a [`DrawCmd::Text`] into "draw with the code font?" and the characters to draw.
+pub fn split_mono(text: &str) -> (bool, &str) {
+    match text.strip_prefix(MONO_MARK) {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    }
+}
+
+/// Width and height in pixels of a PNG, from its header; `None` if `bytes` is not a PNG.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || bytes[..8] != *b"\x89PNG\r\n\x1a\n" || bytes[12..16] != *b"IHDR" {
+        return None;
+    }
+    let n = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    Some((n(16), n(20)))
+}
+
 /// One thing to paint, back to front. The host never wraps, measures or lays out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCmd {
@@ -73,6 +95,16 @@ pub enum DrawCmd {
         y2: f32,
         width: f32,
         color: Argb,
+    },
+    /// A polygon or a polyline through `points`: the inside is filled with `fill` (non-zero winding, always as if closed),
+    /// then the outline is stroked `width` points thick with `stroke`, round joins and round caps, centered on
+    /// the points. `closed` strokes the edge from the last point back to the first. Alpha 0 = no fill / no stroke.
+    Path {
+        points: Vec<[f32; 2]>,
+        closed: bool,
+        fill: Argb,
+        stroke: Argb,
+        width: f32,
     },
     /// Everything until the matching `PopClip` is painted only inside this rect. Nests (intersects).
     PushClip {
@@ -148,6 +180,30 @@ impl DrawCmd {
                     y0,
                     x1.max(*x2) + r - x0,
                     y1.max(*y2) + r - y0,
+                ))
+            }
+            DrawCmd::Path {
+                points,
+                stroke,
+                width,
+                ..
+            } => {
+                let r = if stroke >> 24 == 0 {
+                    0.0
+                } else {
+                    width.max(0.0) / 2.0
+                };
+                let [x, y] = *points.first()?;
+                let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
+                for [x, y] in points {
+                    (x0, y0) = (x0.min(*x), y0.min(*y));
+                    (x1, y1) = (x1.max(*x), y1.max(*y));
+                }
+                Some(Rect::new(
+                    x0 - r,
+                    y0 - r,
+                    x1 - x0 + 2.0 * r,
+                    y1 - y0 + 2.0 * r,
                 ))
             }
             DrawCmd::PushClip { .. } | DrawCmd::PopClip => None,

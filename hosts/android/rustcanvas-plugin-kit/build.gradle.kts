@@ -21,6 +21,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-common:2.9.4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.14.2")
+    // Runs Android's own input connection in a plain unit test (TextInputTest).
+    testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("org.json:json:20240303")
     testImplementation("androidx.lifecycle:lifecycle-runtime:2.9.4")
 }

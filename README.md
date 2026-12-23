@@ -107,7 +107,7 @@ apart, and every action an agent can send is the same one a finger can.
   with a real view above the canvas (see [Native widgets](docs/reference.md#native-widgets)). Rust still decides where it goes, and draws a placeholder there.
   Wrapping is done in Rust from shaped glyph metrics of the project's font (approximate without one), so hosts never measure.
 - **Immediate mode.** `view()` rebuilds the frame; a widget draws and registers its hit region in one call, so what is drawn and what is tappable cannot disagree.
-- **Rust owns time.** `Cx::animate(ms)` / `Ui::animate_until`; hosts loop frames only while `is_animating()`. Agents' `describe`/`perform` fast-forward the clock, so tests never sleep.
+- **Rust owns time.** `Cx::animate(ms)` / `Ui::animate_until`; hosts loop frames only while `is_animating()`, which stays true until the declared time has been painted. Agents' `describe`/`perform` fast-forward the clock, so tests never sleep.
 - **Actions are the API.** Every action has a stable string id; `describe()` lists only actions that are really on screen. This is the agent interface, and humans use the same actions with their fingers.
 
 ## What is in this repo
@@ -124,7 +124,7 @@ apart, and every action an agent can send is the same one a finger can.
 
 ## Run on a device
 
-`host!` generates `UiApp` (`resize`, `pointer`, `touch`, `wheel`, `set_density`, `text_input`, `key`, `wants_keyboard`, `scene`, `images`,
+`host!` generates `UiApp` (`resize`, `pointer`, `touch`, `wheel`, `set_density`, `text_input`, `key`, `editor`, `edit_text`, `set_waker`, `wants_keyboard`, `scene`, `images`,
 `is_animating`, `status`, `back`, `describe`, `perform`, `run_command`, `agent_pump`). The host views in `hosts/` (the `rustcanvas` skill ships the same ones) work with any `rustcanvas` app:
 copy an example crate, point its `Cargo.toml` at `rustcanvas`, build.
 
@@ -183,7 +183,6 @@ What is left, ordered by how much each helps "agent builds, human verifies the r
 - Shared-element transitions
 - Deep links
 - Scroll chaining
-- A `GRAB` region beats a button under it: document it or change the arena
 
 **Plugins and distribution**
 - Publish the Android kit (`rustcanvas-plugin-kit`) on Maven Central, and replace the placeholder URLs and coordinates in the plugin template

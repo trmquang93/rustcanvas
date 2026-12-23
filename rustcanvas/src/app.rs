@@ -2,7 +2,7 @@
 //! hit-testing, agent API, host bindings) is the framework's job.
 use crate::draw::{AtlasAsset, Dir, Edit, ImageAsset, Input};
 use crate::gesture::{BackDrag, GestureEvent};
-use crate::plugin::{PluginCall, PluginEvent, Plugins, Token};
+use crate::plugin::{Mailbox, PluginCall, PluginEvent, Plugins, Token};
 use crate::text::FontSource;
 use crate::ui::Ui;
 use serde_json::Value;
@@ -11,6 +11,9 @@ use serde_json::Value;
 pub struct Env {
     /// Writable folder for settings and saves ("" = keep in memory). Also hosts the agent inbox.
     pub data_dir: String,
+    /// Lets the app's own threads (a socket, a download) send it events: clone it into the thread and `post`.
+    /// Each event reaches `App::on_host` at the next frame, and the host is woken to draw that frame.
+    pub mailbox: Mailbox,
 }
 
 /// Passed to `App::update`: lets an action start an animation.
@@ -26,6 +29,16 @@ pub struct Cx {
     pub(crate) newline: bool,
     /// The field the app asked to focus (see `focus_field`).
     pub(crate) focus: Option<String>,
+    /// Images put or removed during this callback (`put_image`), in order; empty bytes remove.
+    pub(crate) images: Vec<(String, Vec<u8>)>,
+    /// Scroll requests made during this callback (`scroll_to_end`, `scroll_by`), in order.
+    pub(crate) scrolls: Vec<(String, ScrollRequest)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScrollRequest {
+    End,
+    By(f32),
 }
 
 impl Cx {
@@ -35,16 +48,43 @@ impl Cx {
             now,
             busy_until: 0,
             calls: Vec::new(),
+            scrolls: Vec::new(),
             next_token: 0,
             blur: false,
             newline: false,
             focus: None,
+            images: Vec::new(),
         }
+    }
+
+    /// An image made while the app runs (a downloaded PNG, a rendered chart), drawn by name with `ui.sprite`
+    /// or `ui.image` like a bundled one. Returns its size in pixels, `None` (and nothing changes) if the bytes are
+    /// not a PNG. The same name again replaces it. Use names no bundled image has.
+    pub fn put_image(&mut self, name: impl Into<String>, png: Vec<u8>) -> Option<(u32, u32)> {
+        let size = crate::draw::png_size(&png)?;
+        self.images.push((name.into(), png));
+        Some(size)
+    }
+
+    /// Forgets a `put_image` image, so the host can free it.
+    pub fn remove_image(&mut self, name: impl Into<String>) {
+        self.images.push((name.into(), Vec::new()));
     }
 
     /// Something animates for the next `ms`: hosts keep drawing frames until then.
     pub fn animate(&mut self, ms: f32) {
         self.busy_until = self.busy_until.max(self.now + ms.ceil() as u64);
+    }
+
+    /// Jumps scroll area `id` to its end as the next frame lays it out (a chat after the user sends).
+    pub fn scroll_to_end(&mut self, id: &str) {
+        self.scrolls.push((id.to_string(), ScrollRequest::End));
+    }
+
+    /// Moves scroll area `id` by `dy` points without stopping a fling: call it with the height of rows just
+    /// added above the visible ones (older messages loaded), so what is on screen stays put.
+    pub fn scroll_by(&mut self, id: &str, dy: f32) {
+        self.scrolls.push((id.to_string(), ScrollRequest::By(dy)));
     }
 
     /// Takes focus off the text field, which hides the soft keyboard (a single-line `TextField`
