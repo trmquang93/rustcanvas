@@ -80,6 +80,12 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 
 **Size:** feature `shaping` (default) takes `todo`'s arm64 iOS release library from 1.04 to 1.55 MB (0.99 to 1.44 MB size-optimised, stripped, LTO). `default-features = false` drops it (+4% over the old library); text is then approximate.
 
+**Selecting painted text with a platform view (iOS).** For text the app already draws in its own way (rich runs, cards, rows). `let m = ui.snapshot(); ... draw ...; ui.selectable_since(m, id, rect, source)`, and the host calls `set_native_text(true)`.
+- A long press (500 ms) inside `rect` runs no tap and hands the block to the host: `native_text()` after `scene()`, which then leaves its text out. The host shows the same lines in a read-only `UITextView` (`RustCanvasTextLayer`) with the word pressed selected: system handles, loupe and edit menu.
+- A touch outside ends it and is no tap (it may scroll). A sheet over the block, or the block gone, ends it.
+- Only painted text is in it. `source` (the text the block was made from; "" for none) makes a wrapped line copy as a space and a real one as a line break.
+- Without `set_native_text` nothing changes.
+
 **Selectable text.** `ui.selectable_paragraph(id, text, rect, size, color)`, `ui.selectable_label(id, text, rect, size, bold)`: opt-in, stable id.
 - One selection, per widget; byte offsets on grapheme boundaries. Widget gone or text changed clears it (checked every frame).
 - The widget call draws the highlight and, while selected, a bubble: **Copy**, **Select All** (`Selection:Copy`, `Selection:SelectAll`). Drawn = tappable = listed.
@@ -99,13 +105,21 @@ Used by `ui.paragraph`, layout `text(..)`, text fields, and `ui.list_var` height
 - Agents: `focus <field>`, `type <text>`, `key Backspace|Enter`; `describe()` has `fields`, `keyboard`.
 - Default caret: at the end; a long value shows its end.
 
+**Platform text views (opt-in by the host, iOS):** `UiApp::set_native_fields(true)` and, after each `scene()`, `UiApp::text_fields()` (Rust: `Runtime::set_native_fields`, `native_fields`). The plugin kit's `RustCanvasFieldLayer` puts a `UITextView` (`text_area`) or `UITextField` (`text_field`) above the canvas, so QuickType and autocorrect, input methods, the loupe, cursor drag, the space-bar trackpad, selection handles, the edit menu and dictation are the system's. Needs `App::caret_editing`.
+- Rust keeps the text and the layout. It draws the box and the placeholder, and leaves out the value, caret, selection and bubble. `describe()` and screenshots are unchanged.
+- The view reports through `edit_text`, `focus_field`, `blur_field` and `key(Enter)`. Line breaks survive in a `text_area`.
+- `App::input_traits(field) -> InputTraits { autocorrect, capitalize, smart_punctuation }` (all on by default). `InputTraits::PLAIN` for secrets, paths and code.
+- A field under a sheet (`inert_since`) or on a screen sliding away is drawn by the canvas and has no view. So is one with something painted over its text, except that the focused field keeps its view, out of sight, to hold the keyboard.
+- With platform views, the host's own keyboard view stays unused (`shows_native_fields`).
+- An unfocused field inside a scroll area that can scroll passes touches to the canvas (a tap focuses it, a drag scrolls); once focused it is the system's, and a drag on it no longer scrolls the area.
+
 **Caret and selection (opt-in):** `App::caret_editing()` returns `true` and `App::on_edit(field, Edit { range, text }, cx)` (`edit.apply(&mut s)`; typing = empty range, backspace = empty text; typing over a selection or paste = both). `Input::Submit` still goes to `on_input`. No opt-in, no change.
 - One `Caret` (bytes, grapheme boundaries), re-checked every frame: field gone clears; shorter value clamps; caret at end follows the end.
 - Tap puts the caret; the field scrolls to keep it visible. Long press selects a word (empty spot: caret + menu); hold extends; two handles.
 - Bubble: **Cut**, **Copy**, **Paste**, **Select All** (`Selection:Cut|Copy|Paste|SelectAll`). Code shared with selectable text (`FieldInfo::view` = `SelectableInfo`).
 - Paste is the runtime's: the `clipboard` reply edits at the caret of that moment (control chars dropped), never reaches `on_host`; nothing if focus was lost.
 - Agents: `select <field> <start> <end>` (equal = caret), `select <field> "words"`, `do Select:<field>`, `paste`, `deselect` (range to caret), `type`, `key Backspace`. `describe()["fields"][i]["caret"] = {start, end, backwards, menu}`; `["selection"]` has `"field": true`.
-- Limits: no edge autoscroll while dragging a handle; one line (`text_area` wraps); text being composed is not underlined; no drop handle.
+- Limits (canvas-drawn fields, i.e. without platform views): no edge autoscroll while dragging a handle; one line (`text_area` wraps); text being composed is not underlined; no drop handle.
 
 ## Scrolling
 

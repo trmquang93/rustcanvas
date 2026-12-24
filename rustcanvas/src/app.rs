@@ -211,6 +211,12 @@ pub trait App: Send + Sized + 'static {
         crate::ReturnKey::Return
     }
 
+    /// What the keyboard may do with field `field`'s text, where the host shows it as a platform view
+    /// (`Runtime::set_native_fields`). Say `InputTraits::PLAIN` for a secret, a path or code.
+    fn input_traits(&self, _field: &str) -> crate::InputTraits {
+        crate::InputTraits::default()
+    }
+
     /// Dark theme? Drives `Theme` and the host's system bar style.
     fn dark(&self) -> bool {
         false

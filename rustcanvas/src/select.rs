@@ -211,6 +211,8 @@ fn dist_y(b: &Rect, y: f32) -> f32 {
 pub(crate) mod region {
     pub const PREFIX: &str = "rustcanvas.sel.";
     pub const TEXT: &str = "rustcanvas.sel.text:";
+    /// A block the host's text view selects in (`Ui::selectable_since`).
+    pub const NATIVE: &str = "rustcanvas.sel.native:";
     pub const START: &str = "rustcanvas.sel.start:";
     pub const END: &str = "rustcanvas.sel.end:";
     /// The same three for a text field edited at the caret.

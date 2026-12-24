@@ -14,10 +14,12 @@ pub mod anim;
 pub mod app;
 pub mod cli;
 pub mod draw;
+pub mod field;
 pub mod geom;
 pub mod gesture;
 pub mod layout;
 pub mod native;
+pub mod native_text;
 pub mod nav;
 pub mod plugin;
 #[cfg(feature = "render")]
@@ -34,9 +36,11 @@ pub use draw::{
     host_images, Argb, AtlasAsset, Dir, DrawCmd, Edit, ImageAsset, Input, Key, Phase, ReturnKey,
     TextAlign,
 };
+pub use field::{InputTraits, NativeField};
 pub use geom::{Edges, Insets, Rect, Stack};
 pub use gesture::{BackDrag, GestureEvent, Kinds, PinchPhase, EDGE_BACK_W};
 pub use native::{NativeInfo, NativeSlot, Touch, Widget};
+pub use native_text::{NativeText, TextRun};
 pub use nav::Nav;
 pub use plugin::{Haptic, Mailbox, NativeDecl, Plugin, PluginCall, PluginEvent, Plugins, Requires};
 pub use runtime::{Editor, Runtime};
@@ -95,6 +99,71 @@ macro_rules! host {
                 pub text: String,
                 pub sel_start: u32,
                 pub sel_end: u32,
+            }
+
+            /// A text field the host shows as a platform text view above the canvas (`UiApp::text_fields`), in
+            /// points: the field (`x, y, w, h`; the text starts `pad_x, pad_y` inside) and the part on screen (`v*`).
+            #[derive(Clone, Debug, PartialEq, ::uniffi::Record)]
+            pub struct HostField {
+                pub id: String,
+                pub text: String,
+                pub label: String,
+                pub x: f32,
+                pub y: f32,
+                pub w: f32,
+                pub h: f32,
+                pub vx: f32,
+                pub vy: f32,
+                pub vw: f32,
+                pub vh: f32,
+                pub pad_x: f32,
+                pub pad_y: f32,
+                pub size: f32,
+                pub line_h: f32,
+                pub color: u32,
+                pub accent: u32,
+                pub multiline: bool,
+                /// False: let touches through to the canvas.
+                pub interactive: bool,
+                pub autocorrect: bool,
+                pub capitalize: bool,
+                pub smart_punctuation: bool,
+            }
+
+            /// One painted piece of the block being selected in (`UiApp::native_text`); `x` is its left edge.
+            #[derive(Clone, Debug, PartialEq, ::uniffi::Record)]
+            pub struct HostRun {
+                pub text: String,
+                pub x: f32,
+                pub y: f32,
+                pub w: f32,
+                pub h: f32,
+                pub size: f32,
+                pub bold: bool,
+                pub mono: bool,
+                pub color: u32,
+                pub line: u32,
+                /// What stands before it in copied text.
+                pub join: String,
+            }
+
+            /// The block a long press picked, for the host's text view: its place and the part on screen (`v*`),
+            /// its runs in reading order, and where the press was from its top left (`at_x, at_y`).
+            #[derive(Clone, Debug, PartialEq, ::uniffi::Record)]
+            pub struct HostText {
+                pub id: String,
+                pub x: f32,
+                pub y: f32,
+                pub w: f32,
+                pub h: f32,
+                pub vx: f32,
+                pub vy: f32,
+                pub vw: f32,
+                pub vh: f32,
+                pub at_x: f32,
+                pub at_y: f32,
+                pub accent: u32,
+                pub runs: Vec<HostRun>,
             }
 
             /// How a thread of the app wakes the host (`UiApp::set_waker`).
@@ -642,6 +711,107 @@ macro_rules! host {
                         .map(rustcanvas_cmd)
                         .chain(slots.into_iter().map(rustcanvas_slot))
                         .collect()
+                }
+
+                /// The host shows text fields as platform text views (`Runtime::set_native_fields`). Call once, at
+                /// start, and read `text_fields` after every `scene()`.
+                pub fn set_native_fields(&self, on: bool) {
+                    self.rt.lock().unwrap().set_native_fields(on);
+                }
+
+                /// True: the focused field has a platform view that holds the keyboard.
+                pub fn shows_native_fields(&self) -> bool {
+                    self.rt.lock().unwrap().shows_native_fields()
+                }
+
+                /// The fields of the last `scene()` to show as platform views.
+                pub fn text_fields(&self) -> Vec<HostField> {
+                    self.rt
+                        .lock()
+                        .unwrap()
+                        .native_fields()
+                        .iter()
+                        .map(|f| HostField {
+                            id: f.id.clone(),
+                            text: f.text.clone(),
+                            label: f.label.clone(),
+                            x: f.rect.x,
+                            y: f.rect.y,
+                            w: f.rect.w,
+                            h: f.rect.h,
+                            vx: f.visible.x,
+                            vy: f.visible.y,
+                            vw: f.visible.w,
+                            vh: f.visible.h,
+                            pad_x: f.pad_x,
+                            pad_y: f.pad_y,
+                            size: f.size,
+                            line_h: f.line_h,
+                            color: f.color,
+                            accent: f.accent,
+                            multiline: f.multiline,
+                            interactive: f.interactive,
+                            autocorrect: f.traits.autocorrect,
+                            capitalize: f.traits.capitalize,
+                            smart_punctuation: f.traits.smart_punctuation,
+                        })
+                        .collect()
+                }
+
+                /// The host selects in painted text with a platform view (`Runtime::set_native_text`). Call once, at
+                /// start, and read `native_text` after every `scene()`.
+                pub fn set_native_text(&self, on: bool) {
+                    self.rt.lock().unwrap().set_native_text(on);
+                }
+
+                /// The block of the last `scene()` to show in a selectable text view.
+                pub fn native_text(&self) -> Option<HostText> {
+                    self.rt.lock().unwrap().native_text().map(|t| HostText {
+                        id: t.id.clone(),
+                        x: t.rect.x,
+                        y: t.rect.y,
+                        w: t.rect.w,
+                        h: t.rect.h,
+                        vx: t.visible.x,
+                        vy: t.visible.y,
+                        vw: t.visible.w,
+                        vh: t.visible.h,
+                        at_x: t.at.0,
+                        at_y: t.at.1,
+                        accent: t.accent,
+                        runs: t
+                            .runs
+                            .iter()
+                            .map(|r| HostRun {
+                                text: r.text.clone(),
+                                x: r.x,
+                                y: r.y,
+                                w: r.w,
+                                h: r.h,
+                                size: r.size,
+                                bold: r.bold,
+                                mono: r.mono,
+                                color: r.color,
+                                line: r.line,
+                                join: r.join.clone(),
+                            })
+                            .collect(),
+                    })
+                }
+
+                /// The selection is over: the canvas paints the block again. False if there was none.
+                pub fn end_native_text(&self) -> bool {
+                    self.rt.lock().unwrap().end_native_text()
+                }
+
+                /// A platform view took the keyboard: the field `id` has the focus. False if it is not on screen.
+                pub fn focus_field(&self, id: &str) -> bool {
+                    self.rt.lock().unwrap().focus_field(id)
+                }
+
+                /// A platform view gave the keyboard up. False if `id` did not have the focus.
+                pub fn blur_field(&self, id: &str) -> bool {
+                    self.rt.lock().unwrap().blur_field(id)
                 }
 
                 /// The accessibility tree of the current frame, in reading order. Overlay it with native

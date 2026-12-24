@@ -2,9 +2,11 @@
 //! drawn and what can be tapped cannot disagree.
 use crate::a11y::{Live, Node, Role};
 use crate::draw::{Argb, DrawCmd, TextAlign};
+use crate::field::FieldSlot;
 use crate::geom::{Edges, Insets, Rect};
 use crate::gesture::{GestureInfo, Kinds};
 use crate::native::{NativeInfo, Touch, Widget};
+use crate::native_text::TextSlot;
 use crate::select::{floor_boundary, region, Caret, SelOp, SelectableInfo, Selection};
 use crate::theme::{with_alpha, Theme};
 use serde_json::Value;
@@ -288,6 +290,8 @@ pub struct Mark {
     gestures: usize,
     selectables: usize,
     natives: usize,
+    field_slots: usize,
+    text_slots: usize,
 }
 
 /// Builds one frame. `A` is the app's action type.
@@ -339,6 +343,13 @@ pub struct Ui<A> {
     pub sel_dragging: bool,
     /// The app edits its fields at a caret (`App::caret_editing`): fields draw the caret model.
     pub caret_edits: bool,
+    /// The host shows fields as platform text views (`Runtime::set_native_fields`): no caret, selection or edit
+    /// bubble is drawn, and each field leaves a slot for the view.
+    pub(crate) native_fields: bool,
+    pub(crate) field_slots: Vec<FieldSlot>,
+    /// The host takes over a long-pressed block of text (`Runtime::set_native_text`).
+    pub(crate) native_text: bool,
+    pub(crate) text_slots: Vec<TextSlot>,
     /// The caret of the focused field (the runtime hands it in; only used when `caret_edits`).
     pub caret: Option<Caret>,
     /// Selectable texts built this frame (`selectable_paragraph`, `selectable_label`).
@@ -395,6 +406,10 @@ impl<A: Clone + PartialEq> Ui<A> {
             selection: None,
             sel_dragging: false,
             caret_edits: false,
+            native_fields: false,
+            field_slots: Vec::new(),
+            native_text: false,
+            text_slots: Vec::new(),
             caret: None,
             selectables: Vec::new(),
             natives: Vec::new(),
@@ -982,6 +997,29 @@ impl<A: Clone + PartialEq> Ui<A> {
 
     // ---- widgets ------------------------------------------------------------------------------
 
+    /// Makes the text painted since `m` selectable: a long press inside `r` shows it in a platform text view
+    /// (`Runtime::set_native_text`; without it this does nothing) and runs no tap. `source` is the text the block
+    /// was made from, to tell a wrapped line from a new one in what is copied; "" keeps each line its own.
+    /// `id` must be stable and unique on screen.
+    pub fn selectable_since(&mut self, m: Mark, id: &str, r: Rect, source: &str) {
+        if !self.native_text || self.inert_natives {
+            return;
+        }
+        let runs = crate::native_text::runs(&self.cmds[m.cmds..], source);
+        if runs.is_empty() {
+            return;
+        }
+        self.gesture(&format!("{}{id}", region::NATIVE), r, Kinds::LONG_PRESS);
+        self.text_slots.push(TextSlot {
+            id: id.to_string(),
+            rect: r,
+            visible: r.intersect(&self.native_clip()).unwrap_or_default(),
+            runs,
+            accent: self.theme.accent,
+            cmds: m.cmds..self.cmds.len(),
+        });
+    }
+
     /// Index of the next draw command, for `fade_since`.
     pub fn mark(&self) -> usize {
         self.cmds.len()
@@ -1072,6 +1110,8 @@ impl<A: Clone + PartialEq> Ui<A> {
             gestures: self.gestures.len(),
             selectables: self.selectables.len(),
             natives: self.natives.len(),
+            field_slots: self.field_slots.len(),
+            text_slots: self.text_slots.len(),
         }
     }
 
@@ -1128,6 +1168,19 @@ impl<A: Clone + PartialEq> Ui<A> {
             let shown = s.visible.intersect(&clip);
             s.visible = shown.unwrap_or_default();
         }
+        for s in &mut self.text_slots[m.text_slots..] {
+            s.rect.x += dx;
+            s.visible.x += dx;
+            s.visible = s.visible.intersect(&clip).unwrap_or_default();
+            for run in &mut s.runs {
+                run.x += dx;
+            }
+        }
+        for s in &mut self.field_slots[m.field_slots..] {
+            s.rect.x += dx;
+            s.visible.x += dx;
+            s.visible = s.visible.intersect(&clip).unwrap_or_default();
+        }
     }
 
     /// Keeps what was drawn since `m` but makes it untouchable: no taps, accessibility nodes,
@@ -1141,6 +1194,8 @@ impl<A: Clone + PartialEq> Ui<A> {
         self.scrolls.truncate(m.scrolls);
         self.gestures.truncate(m.gestures);
         self.selectables.truncate(m.selectables);
+        self.field_slots.truncate(m.field_slots);
+        self.text_slots.truncate(m.text_slots);
         for s in &mut self.natives[m.natives..] {
             s.live = false;
             s.interactive = false;
@@ -1151,6 +1206,14 @@ impl<A: Clone + PartialEq> Ui<A> {
     /// registered not-live (see `inert_since`).
     pub fn set_inert(&mut self, inert: bool) {
         self.inert_natives = inert;
+    }
+
+    /// Leaves a slot for the platform view of a field (not for a screen on its way out).
+    fn field_slot(&mut self, mut slot: FieldSlot) {
+        if !self.inert_natives {
+            slot.visible = slot.rect.intersect(&self.native_clip()).unwrap_or_default();
+            self.field_slots.push(slot);
+        }
     }
 
     /// The rectangle a native view is clipped to: the viewport intersected with every scroll area
@@ -1324,10 +1387,12 @@ impl<A: Clone + PartialEq> Ui<A> {
             (r.w - 2.0 * style.pad_x).max(0.0),
             r.h,
         );
+        let native = self.native_fields && self.caret_edits;
         let caret = self
             .caret
             .clone()
-            .filter(|c| c.id == id && focused && self.caret_edits);
+            .filter(|c| c.id == id && focused && self.caret_edits && !native);
+        let mut painted = 0..0;
         let mut view = SelectableInfo {
             id: id.to_string(),
             text: value.to_string(),
@@ -1351,9 +1416,11 @@ impl<A: Clone + PartialEq> Ui<A> {
                 if value.is_empty() {
                     self.text(placeholder, inner, size, false, muted, TextAlign::Left);
                 } else {
+                    painted.start = self.cmds.len();
                     self.text(shown.clone(), inner, size, false, text, TextAlign::Left);
+                    painted.end = self.cmds.len();
                 }
-                if focused {
+                if focused && !native {
                     let cx = (inner.x + crate::text::measure(&shown, size, false) + 1.0)
                         .min(inner.right());
                     self.fill(
@@ -1454,7 +1521,29 @@ impl<A: Clone + PartialEq> Ui<A> {
         }
         self.interactive(n, Target::Focus(id.to_string()));
         // A long press selects a word (or shows the menu on an empty spot), also in a field that has no focus yet.
-        if self.caret_edits {
+        if native {
+            self.field_slot(FieldSlot {
+                id: id.to_string(),
+                text: value.to_string(),
+                label: if placeholder.is_empty() {
+                    id
+                } else {
+                    placeholder
+                }
+                .to_string(),
+                rect: r,
+                visible: r,
+                pad_x: style.pad_x,
+                pad_y: ((r.h - size * LINE_HEIGHT) / 2.0).max(0.0),
+                size,
+                line_h: size * LINE_HEIGHT,
+                color: text,
+                accent,
+                multiline: false,
+                in_scroll: false,
+                cmds: painted,
+            });
+        } else if self.caret_edits {
             self.gesture(&format!("{}{id}", region::FIELD_TEXT), r, Kinds::LONG_PRESS);
         }
         if let Some((lo, hi, from, menu)) = selection {
@@ -1516,10 +1605,11 @@ impl<A: Clone + PartialEq> Ui<A> {
             (r.w - 2.0 * style.pad_x).max(0.0),
             (r.h - 2.0 * style.pad_y).max(0.0),
         );
+        let native = self.native_fields && self.caret_edits;
         let caret = self
             .caret
             .clone()
-            .filter(|c| c.id == id && focused && self.caret_edits);
+            .filter(|c| c.id == id && focused && self.caret_edits && !native);
         let mut lines = crate::text::wrap_ranges(value, inner.w, size, false);
         if lines.is_empty() {
             lines.push(0..0);
@@ -1587,6 +1677,7 @@ impl<A: Clone + PartialEq> Ui<A> {
                 TextAlign::Left,
             );
         }
+        let mut painted = self.cmds.len()..0;
         for (range, b) in shown.iter().zip(&boxes) {
             let line = &value[range.clone()];
             if caret.is_some() && lo < hi && lo < range.end && hi > range.start {
@@ -1614,7 +1705,8 @@ impl<A: Clone + PartialEq> Ui<A> {
                 );
             }
         }
-        if focused && lo == hi {
+        painted.end = self.cmds.len();
+        if focused && lo == hi && !native {
             let (cx, cy) = view.caret_point(focus);
             let h = size * 1.2;
             self.fill(
@@ -1647,7 +1739,29 @@ impl<A: Clone + PartialEq> Ui<A> {
             n.selected_text = Some(value[lo..hi].to_string());
         }
         self.interactive(n, Target::Focus(id.to_string()));
-        if self.caret_edits {
+        if native {
+            self.field_slot(FieldSlot {
+                id: id.to_string(),
+                text: value.to_string(),
+                label: if placeholder.is_empty() {
+                    id
+                } else {
+                    placeholder
+                }
+                .to_string(),
+                rect: r,
+                visible: r,
+                pad_x: style.pad_x,
+                pad_y: style.pad_y,
+                size,
+                line_h: style.line_h,
+                color: style.color,
+                accent,
+                multiline: true,
+                in_scroll: false,
+                cmds: painted,
+            });
+        } else if self.caret_edits {
             self.gesture(&format!("{}{id}", region::FIELD_TEXT), r, Kinds::LONG_PRESS);
         }
         if let Some(menu) = caret.map(|c| c.menu) {
@@ -1836,6 +1950,8 @@ impl<A: Clone + PartialEq> Ui<A> {
             h: r.h,
         });
         self.clips.push(r);
+        let slot_mark = self.field_slots.len();
+        let text_mark = self.text_slots.len();
         let (hit_mark, node_mark, gesture_mark, sel_mark, native_mark) = (
             self.hits.len(),
             self.nodes.len(),
@@ -1881,6 +1997,13 @@ impl<A: Clone + PartialEq> Ui<A> {
         // A native view inside the area is cut to it, like a hit (the slot keeps its layout rect).
         for s in &mut self.natives[native_mark..] {
             s.visible = s.visible.intersect(&r).unwrap_or_default();
+        }
+        for s in &mut self.text_slots[text_mark..] {
+            s.visible = s.visible.intersect(&r).unwrap_or_default();
+        }
+        for s in &mut self.field_slots[slot_mark..] {
+            s.visible = s.visible.intersect(&r).unwrap_or_default();
+            s.in_scroll |= max > 0.0;
         }
         if indicator && max > 0.0 {
             let (track_len, track) = match axis {

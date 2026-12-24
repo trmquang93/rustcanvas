@@ -4,11 +4,13 @@ use crate::a11y::{Live, Node};
 use crate::anim::Clock;
 use crate::app::{App, Cx, Env, ScrollRequest};
 use crate::draw::{Dir, DrawCmd, Edit, Input, Key, Phase};
+use crate::field::{FieldSlot, NativeField};
 use crate::geom::{Insets, Rect};
 use crate::gesture::{
     BackDrag, GestureEvent, GestureInfo, Kinds, PinchPhase, EDGE_BACK_W, LONG_PRESS_MS,
 };
 use crate::native::{NativeInfo, NativeSlot};
+use crate::native_text::{NativeText, TextSlot};
 use crate::plugin::{Haptic, Host, PluginCall, NATIVE_DESTROY_MS, OP_DESTROY, OP_PROPS};
 use crate::select::{floor_boundary, region, Caret, SelOp, SelectableInfo, Selection};
 use crate::theme::Theme;
@@ -54,6 +56,10 @@ pub struct Frame<A> {
     /// Native views placed this frame (`Ui::native`): where the host puts the real view. Empty for an
     /// app without natives, so the common path costs one `Vec::new` per frame.
     pub natives: Vec<NativeInfo>,
+    /// The fields a host with platform text views takes over (`Runtime::set_native_fields`).
+    pub(crate) field_slots: Vec<FieldSlot>,
+    /// The blocks a long press hands to the host's text view (`Runtime::set_native_text`).
+    pub(crate) text_slots: Vec<TextSlot>,
 }
 
 /// A scroll gesture that has started (the touch moved past the slop along an area's axis).
@@ -401,6 +407,18 @@ pub struct Runtime<A: App> {
     follow: HashMap<String, f32>,
     /// The focused field has to be scrolled above the keyboard (see `reveal_focus`).
     reveal: bool,
+    /// The host shows text fields as platform views (`set_native_fields`).
+    native_fields: bool,
+    /// The fields of the last `scene()` it shows that way.
+    shown_fields: Vec<NativeField>,
+    /// The host selects in painted text with a platform view (`set_native_text`).
+    native_text: bool,
+    /// The block a long press picked, and where the finger was.
+    reading: Option<(String, f32, f32)>,
+    /// That place from the block's top left.
+    reading_at: Option<(f32, f32)>,
+    /// The block of the last `scene()` the host shows that way.
+    shown_text: Option<NativeText>,
     /// The field that had focus in the last frame, to see it change.
     last_focus: Option<String>,
     /// Measures, wraps and shapes this app's text (see `text`).
@@ -529,6 +547,12 @@ impl<A: App> Runtime<A> {
             keyboard_scrolls: Vec::new(),
             follow: HashMap::new(),
             reveal: false,
+            native_fields: false,
+            shown_fields: Vec::new(),
+            native_text: false,
+            reading: None,
+            reading_at: None,
+            shown_text: None,
             last_focus: None,
             lists: HashMap::new(),
             density: 1.0,
@@ -692,13 +716,134 @@ impl<A: App> Runtime<A> {
     /// One frame's draw commands and its native slots, from a single frame build: what the hosts' `scene()`
     /// returns (the slots ride after the commands, so a host needs no second foreign call per frame).
     pub fn scene(&mut self) -> (Vec<DrawCmd>, Vec<NativeSlot>) {
-        let frame = self.frame();
+        let mut frame = self.frame();
+        self.take_native_text(&mut frame);
+        self.take_native_fields(&mut frame);
         let slots = if frame.natives.is_empty() {
             Vec::new()
         } else {
             Self::slots_of(&frame.natives)
         };
         (frame.cmds, slots)
+    }
+
+    /// The host shows text fields as real platform text views from now on: read them with `native_fields`
+    /// after each `scene()`, which then leaves their text out. Only an app with `App::caret_editing` has any:
+    /// the view edits anywhere in the value. `describe` and screenshots are unchanged.
+    pub fn set_native_fields(&mut self, on: bool) {
+        self.native_fields = on;
+    }
+
+    /// Do fields get platform views? Then the focused one's view holds the keyboard, and the host needs no
+    /// other keyboard view.
+    pub fn shows_native_fields(&self) -> bool {
+        self.native_fields && A::caret_editing()
+    }
+
+    /// The fields of the last `scene()` that the host shows as platform views. A field that is not here (under
+    /// a sheet, on a screen sliding away, covered) is painted in full by the canvas.
+    pub fn native_fields(&self) -> &[NativeField] {
+        &self.shown_fields
+    }
+
+    /// The host selects in painted text with a platform view from now on: a long press on a block marked with
+    /// `Ui::selectable_since` puts it in `native_text` after the next `scene()`, which then leaves its text out.
+    pub fn set_native_text(&mut self, on: bool) {
+        self.native_text = on;
+    }
+
+    /// The block being selected in, as of the last `scene()`.
+    pub fn native_text(&self) -> Option<&NativeText> {
+        self.shown_text.as_ref()
+    }
+
+    /// The host's text view is done: the canvas paints the block again. False if there was none.
+    pub fn end_native_text(&mut self) -> bool {
+        self.shown_text = None;
+        self.reading.take().is_some()
+    }
+
+    fn take_native_text(&mut self, frame: &mut Frame<A::Action>) {
+        self.shown_text = None;
+        let Some((id, x, y)) = self.reading.clone() else {
+            return;
+        };
+        // gone from the screen (another screen, a sheet over it, scrolled far off): nothing to select in
+        let Some(slot) = std::mem::take(&mut frame.text_slots)
+            .into_iter()
+            .find(|s| s.id == id)
+        else {
+            self.reading = None;
+            return;
+        };
+        for c in &mut frame.cmds[slot.cmds.clone()] {
+            if let DrawCmd::Text { text, .. } = c {
+                text.clear();
+            }
+        }
+        // where the press was is remembered inside the block, which may move (the keyboard leaving, a scroll)
+        let at = match self.reading_at {
+            Some(at) => at,
+            None => *self.reading_at.insert((x - slot.rect.x, y - slot.rect.y)),
+        };
+        self.shown_text = Some(NativeText {
+            id,
+            rect: slot.rect,
+            visible: slot.visible,
+            runs: slot.runs,
+            at,
+            accent: slot.accent,
+        });
+    }
+
+    /// Picks the fields the host takes over and drops the commands that paint their text.
+    fn take_native_fields(&mut self, frame: &mut Frame<A::Action>) {
+        self.shown_fields.clear();
+        let mut painted: Vec<Range<usize>> = Vec::new();
+        for s in std::mem::take(&mut frame.field_slots) {
+            let focused = self.focus.as_deref() == Some(s.id.as_str());
+            // The focused field always has its view, which holds the keyboard. Covered, the view is out of
+            // sight and the canvas paints the text.
+            let covered = s.covered(&frame.cmds);
+            if covered && !focused {
+                continue;
+            }
+            if !covered {
+                painted.push(s.cmds.clone());
+            }
+            self.shown_fields.push(NativeField {
+                traits: self.app.input_traits(&s.id),
+                interactive: !covered && (focused || !s.in_scroll),
+                id: s.id,
+                text: s.text,
+                label: s.label,
+                rect: s.rect,
+                visible: if covered { Rect::default() } else { s.visible },
+                pad_x: s.pad_x,
+                pad_y: s.pad_y,
+                size: s.size,
+                line_h: s.line_h,
+                color: s.color,
+                accent: s.accent,
+                multiline: s.multiline,
+            });
+        }
+        if !painted.is_empty() {
+            let mut i = 0;
+            frame.cmds.retain(|_| {
+                i += 1;
+                !painted.iter().any(|r| r.contains(&(i - 1)))
+            });
+        }
+    }
+
+    /// The host's view of field `id` lost the keyboard. False if the field did not have the focus.
+    pub fn blur_field(&mut self, id: &str) -> bool {
+        if self.focus.as_deref() != Some(id) {
+            return false;
+        }
+        self.focus = None;
+        true
     }
 
     /// With the soft keyboard up, scrolls the innermost vertical scroll area around the focused field
@@ -1095,6 +1240,8 @@ impl<A: App> Runtime<A> {
         ui.selection = self.selection.clone();
         ui.sel_dragging = self.sel_drag.is_some();
         ui.caret_edits = A::caret_editing();
+        ui.native_fields = self.native_fields;
+        ui.native_text = self.native_text;
         ui.caret = self.caret.clone();
         ui.lists = std::mem::take(&mut self.lists);
         for id in self.scrolls.keys() {
@@ -1246,6 +1393,8 @@ impl<A: App> Runtime<A> {
                 gestures: ui.gestures,
                 selectables: ui.selectables,
                 natives,
+                field_slots: ui.field_slots,
+                text_slots: ui.text_slots,
             },
             again,
         )
@@ -1655,7 +1804,7 @@ impl<A: App> Runtime<A> {
                 let pressed = tap.is_some() || !caught.is_empty();
                 let swipe = tap.is_none();
                 let now = self.now();
-                let long = long_what
+                let mut long = long_what
                     .filter(|_| caught.is_empty())
                     .map(|what| LongCand {
                         at: now + LONG_PRESS_MS,
@@ -1671,6 +1820,16 @@ impl<A: App> Runtime<A> {
                 };
                 let rivals = rivals.into_iter().map(|(r, _)| r).collect();
                 let edge = x < EDGE_BACK_W && grab.is_none() && self.app.back().is_some();
+                // A touch outside the block being selected in ends that, and presses nothing: it may scroll.
+                let ended = self
+                    .shown_text
+                    .as_ref()
+                    .is_some_and(|t| !t.visible.contains(x, y));
+                if ended {
+                    self.end_native_text();
+                    tap = None;
+                    long = None;
+                }
                 self.drag = Some(Drag {
                     start: (x, y),
                     current: (x, y),
@@ -1687,7 +1846,8 @@ impl<A: App> Runtime<A> {
                     self.gesture(&id, GestureEvent::DragStart { x, y });
                     return true;
                 }
-                pressed
+                // ending the selection changes the frame even where nothing is pressed
+                pressed || ended
             }
             Phase::Move => {
                 self.poll();
@@ -2104,7 +2264,18 @@ impl<A: App> Runtime<A> {
         let Some(old) = self.field_view(field).map(|f| f.value) else {
             return false;
         };
-        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+        // A platform multi-line view pastes and dictates line breaks; keep them, as it shows them.
+        let lines = self.native_fields
+            && self
+                .frame()
+                .field_slots
+                .iter()
+                .any(|s| s.id == field && s.multiline);
+        let clean = |s: &str| {
+            s.chars()
+                .filter(|c| !c.is_control() || (lines && *c == '\n'))
+                .collect::<String>()
+        };
         let (start, end, insert) = replacement(&old, text);
         if !A::caret_editing() {
             let tail = clean(&text[start..]);
@@ -2492,6 +2663,12 @@ impl<A: App> Runtime<A> {
         };
         let field = kind.starts_with(region::FIELD_PREFIX.trim_end_matches('.'));
         match (kind, event) {
+            ("rustcanvas.sel.native", GestureEvent::LongPress { x, y }) => {
+                self.selection = None;
+                self.reading = Some((id, x, y));
+                self.reading_at = None;
+                true
+            }
             ("rustcanvas.sel.text", GestureEvent::LongPress { x, y }) => {
                 let Some(info) = self.selectable(&id).ok() else {
                     return false;
