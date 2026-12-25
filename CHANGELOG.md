@@ -5,6 +5,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 ## [Unreleased]
 
 ### Added
+- Fix (Android plugin kit): a native view that swaps its own children later (a banner's refresh) is measured again; it went blank. Apps made before this: copy the `onLayout` lines into their `android/rustcanvas-plugin-kit/.../Widgets.kt`.
 - Selecting painted text with the system's own selection (iOS, opt-in: `UiApp::set_native_text`, `native_text`, `end_native_text`, plugin kit `RustCanvasTextLayer`). `Ui::selectable_since(mark, id, rect, source)` marks a block; a long press selects a word there, with handles and Copy / Select All, and runs no tap.
 - Platform text views for text fields (iOS, opt-in by the host: `UiApp::set_native_fields`, `text_fields`, plugin kit `RustCanvasFieldLayer`): QuickType and autocorrect, cursor drag and loupe, space-bar trackpad, selection handles, edit menu, dictation. `App::input_traits`, `focus_field`, `blur_field`. The reference iOS host turns it on; existing apps keep the canvas fields until their host does.
 - Plugins `plugins/qr`, `plugins/secure`, `plugins/biometric`, `plugins/push`: QR scanning, Keychain / Keystore, Face ID and fingerprint, APNs / FCM with notes the server cannot read (ChaCha20-Poly1305, opened by the notification service extension on iOS).
