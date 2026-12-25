@@ -103,6 +103,8 @@ class RustCanvasNativeLayer(context: Context) : ViewGroup(context) {
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         for (i in 0 until childCount) {
             val c = getChildAt(i) as Cell
+            // A view may swap its own children later (a banner's refresh): they are measured only here.
+            c.measure(MeasureSpec.makeMeasureSpec(c.pw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(c.ph, MeasureSpec.EXACTLY))
             c.layout(0, 0, c.pw, c.ph)
         }
     }
