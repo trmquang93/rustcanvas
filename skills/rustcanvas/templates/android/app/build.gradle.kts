@@ -26,13 +26,31 @@ android {
     }
 }
 
+// One Rust build per variant: debuggable variants package the debug library, all others the release one.
 // Cargo is incremental, so this is cheap when the Rust code did not change.
-val buildRust by tasks.registering(Exec::class) {
-    val release = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
-    workingDir(rootDir.parentFile)
-    commandLine("./build-android.sh", if (release) "release" else "dev")
+abstract class BuildRust : Exec() {
+    @get:OutputDirectory
+    abstract val jniLibs: DirectoryProperty
 }
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(buildRust) }
+
+val rustBuilds = mutableListOf<TaskProvider<BuildRust>>()
+androidComponents {
+    onVariants { variant ->
+        val mode = if (variant.debuggable) "dev" else "release"
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val earlier = rustBuilds.toList()
+        val buildRust = tasks.register<BuildRust>("buildRust$name") {
+            workingDir(rootDir.parentFile)
+            executable("./build-android.sh")
+            argumentProviders.add(CommandLineArgumentProvider { listOf(mode, jniLibs.get().asFile.path) })
+            outputs.upToDateWhen { false } // Cargo decides what is stale.
+            mustRunAfter(earlier) // they share the bindings directory
+        }
+        rustBuilds.add(buildRust)
+        variant.sources.jniLibs!!.addGeneratedSourceDirectory(buildRust, BuildRust::jniLibs)
+        tasks.matching { it.name == "pre${name}Build" }.configureEach { dependsOn(buildRust) }
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.02.01"))

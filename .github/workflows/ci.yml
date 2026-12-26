@@ -95,6 +95,21 @@ jobs:
         working-directory: rustcanvas-bevy
         run: cargo test
 
+  # The generated game packages the debug Rust library only in debuggable variants (fake cargo, real Gradle build).
+  template-profile:
+    name: template-profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: scripts/test-template-profile.sh
+        run: scripts/test-template-profile.sh
+
   android-kit:
     name: android-kit
     runs-on: ubuntu-latest
