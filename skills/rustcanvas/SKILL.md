@@ -211,7 +211,7 @@ fn on_host(&mut self, ev: PluginEvent, cx: &mut Cx) -> bool {
 | `rt.touch(id, Phase::.., x, y)` | one finger of several (`pointer` is id 0): a second finger on a `Kinds::PINCH` region pinches; see 3d |
 | `rt.clock.set(ms)` / `.skip(ms)`, `rt.is_animating()`, `rt.frame()` | test the animation clock |
 
-Commands (`run_command`, the CLI `-c`, the on-device inbox): `ls | do <id> | swipe <dir> | tap x y | drag x1 y1 x2 y2 | longpress x y|<action id> | hold x y dx dy | pinch cx cy scale [deg] | focus <field> | type <text> | key <Backspace|Enter> | scroll <area> <offset|top|bottom|by dy> | select <id> [start end|"text"] | deselect | paste | wheel x y dx dy | a11y | announcements | back | host [reply|fail <token> [..] | hold on|off] | plugin <ns> <op> [json] | screenshot <out.png> [scale] | quit`. `;` or newline separates commands (`\;` is a literal `;`). `describe`/`perform` fast-forward animations, so replies are settled states.
+Commands (`run_command`, the CLI `-c`, the on-device inbox of a debug build): `ls | do <id> | swipe <dir> | tap x y | drag x1 y1 x2 y2 | longpress x y|<action id> | hold x y dx dy | pinch cx cy scale [deg] | focus <field> | type <text> | key <Backspace|Enter> | scroll <area> <offset|top|bottom|by dy> | select <id> [start end|"text"] | deselect | paste | wheel x y dx dy | a11y | announcements | back | host [reply|fail <token> [..] | hold on|off] | plugin <ns> <op> [json] | screenshot <out.png> [scale] | quit`. `;` or newline separates commands (`\;` is a literal `;`). `describe`/`perform` fast-forward animations, so replies are settled states.
 
 Loop: `ls` (read `actions` and `state`), `do <id>`, `ls` again and check `state`/`texts`. A change is done only when the second `ls` shows it.
 

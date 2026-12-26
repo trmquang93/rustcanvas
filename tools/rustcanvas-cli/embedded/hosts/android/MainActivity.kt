@@ -204,20 +204,25 @@ fun RustView(dataDir: String, autoplay: Int, rustCanvasOmit: String? = null) {
         }
     }
 
-    // Agent inbox: Rust runs commands an agent dropped in `agent-in.txt` (see README). The data dir
-    // is watched instead of polled: each poll call through JNA cost ~3 ms on a low-end phone.
-    DisposableEffect(Unit) {
-        val main = Handler(Looper.getMainLooper())
-        val pump = Runnable { if (app.agentPump()) frame++ }
-        @Suppress("DEPRECATION")
-        val watcher = object : FileObserver(dataDir, CLOSE_WRITE or MOVED_TO) {
-            override fun onEvent(event: Int, path: String?) {
-                if (path == "agent-in.txt") main.post(pump)
+    // Agent inbox, debug builds only: Rust runs commands an agent dropped in `agent-in.txt` (see README).
+    // The data dir is watched instead of polled: each poll call through JNA cost ~3 ms on a low-end phone.
+    // `BuildConfig` needs `buildFeatures { buildConfig = true }` in app/build.gradle.kts.
+    if (BuildConfig.DEBUG) {
+        DisposableEffect(Unit) {
+            val main = Handler(Looper.getMainLooper())
+            val pump = Runnable { if (app.agentPump()) frame++ }
+            @Suppress("DEPRECATION")
+            // No file name test here: Rust only reads its own inbox file, and a name literal would stay in the
+            // release dex (Kotlin drops the dead branch but still emits this class).
+            val watcher = object : FileObserver(dataDir, CLOSE_WRITE or MOVED_TO) {
+                override fun onEvent(event: Int, path: String?) {
+                    main.post(pump)
+                }
             }
+            watcher.startWatching()
+            main.post(pump) // a command may already be waiting
+            onDispose { watcher.stopWatching() }
         }
-        watcher.startWatching()
-        main.post(pump) // a command may already be waiting
-        onDispose { watcher.stopWatching() }
     }
 
     // Match the system bar icons to the theme Rust picked.

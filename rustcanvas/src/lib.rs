@@ -972,7 +972,7 @@ macro_rules! host {
                     self.rt.lock().unwrap().run_command(&line)
                 }
 
-                /// Runs `<data_dir>/agent-in.txt` if present; true = repaint. Hosts call it when the file appears (Android watches the dir) or every ~250 ms (iOS).
+                /// Runs the agent inbox of a debug build; true = repaint. Release builds have no inbox (always false), and the reference hosts call this in debug builds only.
                 pub fn agent_pump(&self) -> bool {
                     self.rt.lock().unwrap().pump()
                 }

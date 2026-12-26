@@ -31,6 +31,7 @@ Changes to the `rustcanvas` crate. The `rustcanvas-cli` crate is versioned indep
 - A button drawn on top of a `Kinds::GRAB` region keeps its touch. The region claimed every touch-down inside it, so a full-screen drawing surface made every button over it dead. A `GRAB` region still wins over widgets drawn before it.
 
 ### Changed
+- The agent inbox (`agent-in.txt` / `agent-out.txt`) exists in debug builds only. In a release build (no `debug_assertions`) `Runtime::pump` / `UiApp::agent_pump` read nothing and return false, so a release app can no longer be driven through the file. Apps made before this: the Rust side changes with the crate; to drop the file name from the host too, copy the `if (BuildConfig.DEBUG)` block into `MainActivity.kt` and add `buildFeatures { buildConfig = true }` to `app/build.gradle.kts`, and copy the `#if DEBUG` lines into `ContentView.swift`. `rustcanvas dev --release --then` is now refused.
 - The UniFFI `DrawCmd` has the `Path` variant and `HostStatus` has `editor_rev` and `images_rev`: use the hosts and plugin kits from this release together (the hosts use the kits' text input). Code that builds a `HostStatus` literal (tests) needs the new fields.
 - Hosts forward every touch sample, not only the newest per frame (iOS `coalescedTouches`, Android `historical`), so a fast freehand stroke stays a curve instead of a few straight segments. More `touch` calls while a finger moves; the ABI is unchanged.
 
