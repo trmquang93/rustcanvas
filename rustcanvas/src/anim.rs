@@ -60,4 +60,18 @@ impl Clock {
     pub fn set(&self, ms: u64) {
         self.manual.set(Some(ms));
     }
+    /// Stops real time until `resume`, so that only `skip` moves the clock: scripted input is timed by
+    /// its script, not by how fast the machine runs it. A clock already pinned by `set` stays pinned.
+    pub(crate) fn pause(&self) -> Option<u64> {
+        let now = self.manual.get().is_none().then(|| self.now())?;
+        self.manual.set(Some(now));
+        Some(now)
+    }
+    /// Lets real time run again after `pause` (given what it returned), keeping what was skipped.
+    pub(crate) fn resume(&self, paused: Option<u64>) {
+        if let (Some(at), Some(now)) = (paused, self.manual.get()) {
+            self.offset.set(self.offset.get() + now.saturating_sub(at));
+            self.manual.set(None);
+        }
+    }
 }

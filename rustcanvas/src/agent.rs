@@ -417,9 +417,7 @@ impl<A: App> Runtime<A> {
             "a11y" => self.a11y_json(),
             "do" => self.perform(&args.join(" ")),
             "swipe" => self.perform(&format!("Swipe:{}", args.first().unwrap_or(&""))),
-            "tap" | "drag" => self.pointer_command(cmd, &args),
-            "longpress" | "hold" => self.hold_command(cmd, &args),
-            "pinch" => self.pinch_command(&args),
+            "tap" | "drag" | "longpress" | "hold" | "pinch" => self.touch_command(cmd, &args),
             "focus" => self.perform(&format!("Focus:{}", args.join(" "))),
             // The text is everything after "type ", spaces and all.
             "type" => self.type_command(rest.trim_end_matches(['\r', '\n'])),
@@ -613,6 +611,19 @@ impl<A: App> Runtime<A> {
         self.settle();
         let changed = self.wheel(*x, *y, *dx, *dy);
         json!({ "ok": true, "changed": changed }).to_string()
+    }
+
+    /// The commands that touch the screen. The clock stands still while they do: their events must not be
+    /// apart by whatever the machine took between them, or a release flings on a busy one only.
+    fn touch_command(&mut self, cmd: &str, args: &[&str]) -> String {
+        let paused = self.clock.pause();
+        let reply = match cmd {
+            "pinch" => self.pinch_command(args),
+            "longpress" | "hold" => self.hold_command(cmd, args),
+            _ => self.pointer_command(cmd, args),
+        };
+        self.clock.resume(paused);
+        reply
     }
 
     /// Real pointer events, so hit-testing and gesture recognition are exercised too.
