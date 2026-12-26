@@ -126,6 +126,27 @@ fn every_action_is_on_screen_and_big_enough_to_tap_on_small_and_landscape_views(
     }
 }
 
+#[cfg(not(debug_assertions))]
+#[test]
+fn release_build_ignores_the_inbox_file() {
+    let dir = std::env::temp_dir().join(format!("rustcanvas-counter-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agent-in.txt"), "do Increment").unwrap();
+    let mut a = Runtime::<Counter>::new(dir.to_str().unwrap());
+    a.resize(393.0, 852.0, Insets::default());
+    let ran = a.pump();
+    let (kept, answered) = (
+        dir.join("agent-in.txt").exists(),
+        dir.join("agent-out.txt").exists(),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        !ran && kept && !answered,
+        "release ran the inbox: ran={ran} kept={kept} answered={answered}"
+    );
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn inbox_file_drives_a_running_app() {
     let dir = std::env::temp_dir().join(format!("rustcanvas-counter-{}", std::process::id()));

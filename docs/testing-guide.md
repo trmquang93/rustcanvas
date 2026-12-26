@@ -103,7 +103,7 @@ The remote is a local bare git repo.
 - Frame rate: replay the release at 33 / 16 / 8 ms steps; compare positions at fixed instants.
 
 ## On a device
-Inbox: `<data dir>/agent-in.txt` in, `agent-out.txt` out (about 250 ms poll; wait 1 s). Commands: root `README.md` "Run on a device".
+Inbox (debug builds only): `<data dir>/agent-in.txt` in, `agent-out.txt` out (about 250 ms poll; wait 1 s). Commands: root `README.md` "Run on a device".
 - Screenshot must match `describe()`. Run flow tests first.
 - Units: iOS points; Android pixels = dp x density.
 - No labels for UI automation without VoiceOver / TalkBack: tap by `describe()` coordinates or use the a11y overlay.

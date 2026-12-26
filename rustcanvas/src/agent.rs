@@ -705,8 +705,15 @@ impl<A: App> Runtime<A> {
         json!({ "ok": true, "changed": changed, "began": self.pinches > before }).to_string()
     }
 
-    /// File inbox for a running app: runs `<data_dir>/agent-in.txt` (commands separated by `;` or
+    /// File inbox for a running debug app: runs `<data_dir>/agent-in.txt` (commands separated by `;` or
     /// newlines), writes the replies to `agent-out.txt`, deletes the input. True = repaint.
+    /// Release builds (no `debug_assertions`) have no inbox: nothing is read and this returns false.
+    #[cfg(not(debug_assertions))]
+    pub fn pump(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(debug_assertions)]
     pub fn pump(&mut self) -> bool {
         if self.data_dir.is_empty() {
             return false;

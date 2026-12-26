@@ -74,7 +74,7 @@ For `--ui canvas` also run the headless checks (no simulator needed) and one liv
 cd <dest>/<crate> && cargo test                                              # unit + tests/agent_flows.rs
 cargo run -q --bin reflex -- -c "ls; do Increment; do Tab:Settings; ls"      # JSON replies
 cargo run -q --bin reflex -- -c "do Increment; screenshot /tmp/shot.png"      # PNG to look at / attach
-# running app: write commands to the inbox, read replies, screenshot, compare picture with JSON
+# running debug app (release builds have no inbox): write commands to the inbox, read replies, screenshot, compare picture with JSON
 D="$(xcrun simctl get_app_container <udid> <bundle id> data)/Library/Application Support"
 echo "do Increment; ls" > "$D/agent-in.txt"; sleep 1; tail -1 "$D/agent-out.txt"   # count is 8 after -autoplay 7
 ```

@@ -134,13 +134,15 @@ struct ContentView: View {
                         frame += 1
                     }
                 }
-                // Agent inbox: Rust runs commands an agent dropped in `agent-in.txt` (see README).
+                // Agent inbox, debug builds only: Rust runs commands an agent dropped in `agent-in.txt` (see README).
+                #if DEBUG
                 .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
                     if app.agentPump() {
                         frame += 1
                         sync()
                     }
                 }
+                #endif
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                     let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
                     keyboardHeight = max(0, geo.size.height - end.minY)
