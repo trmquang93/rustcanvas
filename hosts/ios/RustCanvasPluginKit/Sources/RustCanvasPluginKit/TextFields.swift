@@ -79,6 +79,7 @@ public struct RustCanvasFieldSync: Equatable {
 
 #if canImport(UIKit)
 import UIKit
+import UniformTypeIdentifiers
 
 /// The platform text views of the fields, above the canvas: a `UITextView` for a multi-line field, a
 /// `UITextField` for a single line. The system does everything a text view does (QuickType and autocorrect,
@@ -95,6 +96,10 @@ public final class RustCanvasFieldLayer: UIView {
     public var onEdit: (RustCanvasEditor) -> RustCanvasEditor? = { _ in nil }
     /// The Return key.
     public var onReturn: () -> Void = {}
+    /// The multi-line fields whose Paste also takes pictures from the pasteboard (the edit menu, the keyboard, ⌘V).
+    public var takesImages: (String) -> Bool = { _ in false }
+    /// Pictures pasted into such a field: they come here, not into its text.
+    public var onPasteImages: (String, [UIImage]) -> Void = { _, _ in }
 
     private var cells: [String: Cell] = [:]
     private var wanted: String?
@@ -207,8 +212,12 @@ public final class RustCanvasFieldLayer: UIView {
             self.id = id
             self.multiline = multiline
             self.layer = layer
-            input = multiline ? UITextView() : RustCanvasLineField()
+            input = multiline ? RustCanvasTextArea() : RustCanvasLineField()
             super.init()
+            (input as? RustCanvasTextArea)?.pictures = { [weak layer] in
+                guard let layer, layer.takesImages(id) else { return nil }
+                return { layer.onPasteImages(id, $0) }
+            }
             clip.clipsToBounds = true
             clip.addSubview(input)
             input.accessibilityIdentifier = id
@@ -398,6 +407,45 @@ public final class RustCanvasFieldLayer: UIView {
             layer?.onReturn()
             return false
         }
+    }
+}
+
+/// A `UITextView` whose Paste can also take pictures: a plain one offers no Paste for them.
+final class RustCanvasTextArea: UITextView {
+    /// Where pasted pictures go; nil: this field takes text only.
+    var pictures: () -> (([UIImage]) -> Void)? = { nil }
+    var pasteboard: UIPasteboard = .general
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, pictures() != nil, !split().pictures.isEmpty { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let take = pictures() else { return super.paste(sender) }
+        let items = split()
+        let images = items.pictures.compactMap { item -> UIImage? in
+            let set = IndexSet(integer: item.index)
+            return pasteboard.data(forPasteboardType: item.type, inItemSet: set)?.first.flatMap(UIImage.init(data:))
+        }
+        guard !images.isEmpty else { return super.paste(sender) }
+        take(images)
+        if items.text { super.paste(sender) }  // words copied along with them, as items of their own
+    }
+
+    /// The pasteboard's items that are pictures (with the type to read), and whether another one is text. An item
+    /// with plain text is text, whatever else it carries: a copy from a document often has a rendering of itself.
+    /// Only the types are read, so this never asks the user for the pasteboard.
+    private func split() -> (pictures: [(index: Int, type: String)], text: Bool) {
+        var out: (pictures: [(index: Int, type: String)], text: Bool) = ([], false)
+        for (index, types) in (pasteboard.types(forItemSet: nil) ?? []).enumerated() {
+            if types.contains(where: { UTType($0)?.conforms(to: .plainText) == true }) {
+                out.text = true
+            } else if let type = types.first(where: { UTType($0)?.conforms(to: .image) == true }) {
+                out.pictures.append((index, type))
+            }
+        }
+        return out
     }
 }
 
