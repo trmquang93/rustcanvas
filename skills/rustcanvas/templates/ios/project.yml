@@ -12,8 +12,12 @@ aggregateTargets:
     buildScripts:
       - name: Build Rust core
         script: |
-          MODE=dev
-          [ "$CONFIGURATION" = "Release" ] && MODE=release
+          # Debug configurations define DEBUG (the Xcode and XcodeGen default). Every other one, whatever
+          # its name, gets the release library.
+          MODE=release
+          case " $GCC_PREPROCESSOR_DEFINITIONS $SWIFT_ACTIVE_COMPILATION_CONDITIONS " in
+            *" DEBUG=1 "* | *" DEBUG "*) MODE=dev ;;
+          esac
           "$SRCROOT/../build-ios.sh" "$MODE"
         basedOnDependencyAnalysis: false
     settings:

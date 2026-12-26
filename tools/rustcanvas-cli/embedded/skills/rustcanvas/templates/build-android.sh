@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: build-android.sh [dev|release]   (default: release)
+# Usage: build-android.sh [dev|release] [jniLibs dir]   (default: release, build/jniLibs/<mode>)
+#   Gradle passes its own directory for each variant; the path must be absolute.
 #   dev      debug profile (fast incremental builds).
 #   release  optimized + LTO.
 # Bindings are replaced only when the Rust API changed.
@@ -10,6 +11,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 CRATE=__CRATE__
 MODE="${1:-release}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+JNI="${2:-$ROOT/build/jniLibs/$MODE}"
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 NDK="$(ls -d "$SDK"/ndk/* | sort -V | tail -1)"
 TC="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*)"
@@ -45,6 +47,6 @@ else
   echo "bindings: regenerated"
 fi
 
-mkdir -p "$APP/jniLibs/arm64-v8a"
-cp "target/$TARGET/$PROFILE_DIR/lib$CRATE.so" "$APP/jniLibs/arm64-v8a/"
+mkdir -p "$JNI/arm64-v8a"
+cp "target/$TARGET/$PROFILE_DIR/lib$CRATE.so" "$JNI/arm64-v8a/"
 echo "OK ($MODE): $TARGET"

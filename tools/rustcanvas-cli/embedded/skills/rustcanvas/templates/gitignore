@@ -9,6 +9,5 @@ ios/__APP_NAME__/Generated/
 android/.gradle/
 android/build/
 android/app/build/
-android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 android/local.properties

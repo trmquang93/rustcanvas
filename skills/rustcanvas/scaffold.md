@@ -93,7 +93,7 @@ Take screenshots as evidence. `simctl io` cannot write to external volumes in so
 
 In `canvas` mode, do UI work in Rust (`cargo test`, `reflex`) and rarely touch the hosts (they come from RustCanvas's `hosts/`; to update one, copy it again together with the plugin kit: host views call `RustCanvasPluginHost` and need `RustCanvasPlugins.*`, see `scripts/add-plugin-kit.sh`); a Rust-only change still needs one iOS/Android rebuild to see it on screen. Host gotchas (insets, keyboard, repaint, text baseline) are already handled there.
 
-Scripts: `build-ios.sh [dev|release]`, `build-android.sh [dev|release]`. Dev = debug profile, one slice. Output: iOS `build/lib/<sdk>/lib<crate>.a` + `build/headers`; Android `jniLibs/arm64-v8a/lib<crate>.so`. Generated bindings (`ios/<App>/Generated`, `android/.../java/uniffi`) are gitignored and recreated by the scripts.
+Scripts: `build-ios.sh [dev|release]`, `build-android.sh [dev|release]`. Dev = debug profile, one slice. The profile follows the build, not its name: a debuggable Android variant and an Xcode configuration that defines `DEBUG` get dev, everything else release. Output: iOS `build/lib/<sdk>/lib<crate>.a` + `build/headers`; Android `arm64-v8a/lib<crate>.so` in the directory Gradle passes per variant (`build/jniLibs/<mode>` when run by hand). Generated bindings (`ios/<App>/Generated`, `android/.../java/uniffi`) are gitignored and recreated by the scripts.
 
 Extending the API: edit `<crate>/src/lib.rs`. `#[uniffi::export]` functions, `#[derive(uniffi::Object)]` (shared, behind `Mutex`), `uniffi::Record`, `uniffi::Enum`, `uniffi::Error`. Keep the UI-facing API small and stable: every change regenerates bindings. Keep deterministic logic (seeded RNG) so tests and both platforms agree.
 
