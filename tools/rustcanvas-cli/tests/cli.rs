@@ -72,6 +72,24 @@ fn new_scaffolds_a_project_with_all_placeholders_replaced() {
         String::from_utf8_lossy(&leftovers.stdout)
     );
 
+    // a release build has no agent inbox: asking for a replay is refused before anything is built
+    let o = rustcanvas(&[
+        "dev",
+        "ios",
+        "--release",
+        "--then",
+        "ls",
+        "--project",
+        dest.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", json(&o));
+    assert!(
+        json(&o).to_string().contains("no agent inbox"),
+        "{}",
+        json(&o)
+    );
+
     // the scaffolded project is recognised by the other commands (fails later on missing tools or targets, not on detection)
     let o = rustcanvas(&[
         "build",

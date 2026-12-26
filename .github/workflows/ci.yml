@@ -32,6 +32,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: cargo test --workspace --no-fail-fast
+      # Release builds must not have the agent inbox; only a build without debug_assertions can show it.
+      - name: cargo test --release (no agent inbox)
+        run: cargo test --release -p counter --test flows release_build_ignores_the_inbox_file
 
   # Both steps are blocking: main is clean under rustfmt and clippy (see docs/ci.md).
   fmt-clippy:

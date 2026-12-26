@@ -21,6 +21,7 @@ rustcanvas dev [ios|android] [--device ID] [--then \"<commands>\"] [--release] [
   --device   simulator udid/name (booted on demand) or adb serial. Default: the ONLY booted simulator / attached
              device; with several, rustcanvas refuses to guess and lists them.
   --then     reflex commands sent through the agent inbox after launch (e.g. \"do Tab:Settings; ls\"); replies are returned.
+             Debug builds only (not with --release).
   --timeout  ms to wait for the --then reply (default 8000).";
 
 pub fn run(tokens: &[String]) -> Result<Done, Fail> {
@@ -50,6 +51,11 @@ pub fn run(tokens: &[String]) -> Result<Done, Fail> {
         })
         .transpose()?
         .unwrap_or(8000);
+    if a.flag("release") && a.value("then").is_some() {
+        return Err(Fail::usage(
+            "--then needs a debug build: release builds have no agent inbox",
+        ));
+    }
     let o = Opts {
         release: a.flag("release"),
         device: false,

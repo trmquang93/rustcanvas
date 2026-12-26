@@ -17,6 +17,8 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildFeatures { compose = true }
+    // MainActivity starts the agent inbox only when BuildConfig.DEBUG.
+    buildFeatures { buildConfig = true }
     // Java and Kotlin must target the same JVM version; match the JDK running Gradle (21).
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

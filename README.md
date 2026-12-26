@@ -93,7 +93,7 @@ semantic, deterministic API, because the same Rust code that draws the screen al
 | **See** the screen | `describe()` JSON: `screen`, visible `texts`, `actions` (id, label, rect), `fields`, `scrolls`, `nodes` (accessibility tree), `keyboard`, app `state`. It is built from the frame being drawn, so it cannot disagree with the pixels, and anything clipped or scrolled out of view is left out. |
 | **Act** | `do <action id>` (stable string ids), `tap` / `drag` / `swipe` / `longpress` / `hold` through real hit-testing, `focus` / `type` / `key` for text, `scroll`. Asking for something not on screen is refused and the reply lists what *is* available. |
 | **Wait** | It never has to. Rust owns the clock, animations are pure functions of time, and `describe` / `perform` fast-forward them. Tests and agents run in microseconds and are fully deterministic. |
-| **Run anywhere** | Headless CLI (`cargo run -p <app>-reflex -- -c "..."`) on a laptop or CI; on a device the same commands go through `agent-in.txt` / `agent-out.txt`. |
+| **Run anywhere** | Headless CLI (`cargo run -p <app>-reflex -- -c "..."`) on a laptop or CI; on a device a debug build takes the same commands through `agent-in.txt` / `agent-out.txt`. |
 | **Show** | `screenshot out.png [scale]` rasterizes the exact frame being drawn (shapes, clips, template images, text) to a PNG, pure Rust, no simulator. |
 | **Verify** | Flow tests are ordinary `cargo test` against the real app logic and layout (safe areas, small and landscape screens, scrolling, game over). The same `describe()` is compared with screenshots on iOS and Android. |
 
@@ -128,7 +128,7 @@ apart, and every action an agent can send is the same one a finger can.
 `is_animating`, `status`, `back`, `describe`, `perform`, `run_command`, `agent_pump`). The host views in `hosts/` (the `rustcanvas` skill ships the same ones) work with any `rustcanvas` app:
 copy an example crate, point its `Cargo.toml` at `rustcanvas`, build.
 
-A running app takes commands from `<data dir>/agent-in.txt` and answers in `agent-out.txt`:
+A running **debug** app takes commands from `<data dir>/agent-in.txt` and answers in `agent-out.txt`:
 
 ```bash
 # iOS simulator
@@ -138,6 +138,9 @@ echo "do Toggle:1; ls" > "$D/agent-in.txt"; sleep 1; cat "$D/agent-out.txt"
 adb shell "run-as <package> sh -c 'echo \"do Toggle:1; ls\" > files/agent-in.txt'"
 adb shell "run-as <package> cat files/agent-out.txt"
 ```
+
+Release builds have no inbox: Rust's `pump` does nothing without `debug_assertions`, and the reference hosts watch or poll
+only under `BuildConfig.DEBUG` / `#if DEBUG`. The Android app needs `buildFeatures { buildConfig = true }`.
 
 Verified on an iOS simulator and an Android emulator against `describe()`: the `todo` example (real keyboards, scrolling, drag and fling) and `game2048` (real swipes, mid-animation frames).
 
